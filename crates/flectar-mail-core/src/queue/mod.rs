@@ -1719,6 +1719,8 @@ async fn send_action(
                 MailProtocol::Local => false,
                 // These submit through their own APIs, which file sent mail.
                 MailProtocol::Gmail | MailProtocol::Jmap => false,
+                // EWS submits through its endpoint, which files sent mail.
+                MailProtocol::Ews => false,
             };
 
             tx.execute(

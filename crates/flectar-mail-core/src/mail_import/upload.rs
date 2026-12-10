@@ -125,6 +125,11 @@ impl crate::Core {
                     "mail kept on this device is not uploaded".into(),
                 ));
             }
+            MailProtocol::Ews => {
+                return Err(CoreError::Other(
+                    "uploading mail to Exchange accounts is not supported yet".into(),
+                ));
+            }
         };
         // Folders made elsewhere since the account last synced are used,
         // not made again.
@@ -293,6 +298,11 @@ impl crate::Core {
                     MailProtocol::Pop3 | MailProtocol::Local => {
                         return Err(CoreError::Other(
                             "mail kept on this device is not uploaded".into(),
+                        ));
+                    }
+                    MailProtocol::Ews => {
+                        return Err(CoreError::Other(
+                            "uploading mail to Exchange accounts is not supported yet".into(),
                         ));
                     }
                 };

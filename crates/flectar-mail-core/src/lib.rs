@@ -16,6 +16,7 @@ pub mod db;
 pub mod device_sync;
 pub mod embed;
 pub mod error;
+pub mod exchange;
 mod event_edit;
 mod event_reminders;
 pub mod events;
@@ -423,7 +424,7 @@ pub(crate) fn validate_portable_account(config: &PortableAccountConfig) -> Resul
             account_kind,
             (Provider::Generic, AuthKind::Password) | (Provider::Microsoft, AuthKind::Oauth2)
         ),
-        MailProtocol::Jmap | MailProtocol::Pop3 => {
+        MailProtocol::Jmap | MailProtocol::Pop3 | MailProtocol::Ews => {
             account_kind == (Provider::Generic, AuthKind::Password)
         }
         // Mail kept on this device has no server to sign in to again.
@@ -461,6 +462,13 @@ pub(crate) fn validate_portable_account(config: &PortableAccountConfig) -> Resul
                 && (config.smtp_host.trim().is_empty() || config.smtp_port != 0)
         }
         MailProtocol::Jmap => !config.username.trim().is_empty(),
+        // EWS needs a sign-in and the Exchange host; it sends through the
+        // same endpoint, so no SMTP server is set.
+        MailProtocol::Ews => {
+            !config.username.trim().is_empty()
+                && !config.incoming_host.trim().is_empty()
+                && config.incoming_port != 0
+        }
         MailProtocol::Local => false,
     };
     if !complete {
@@ -482,6 +490,8 @@ fn folder_path_delimiter(protocol: MailProtocol, folder: &repo::folders::Folder)
             folder.delimiter.clone().unwrap_or_else(|| "/".into())
         }
         MailProtocol::Pop3 | MailProtocol::Local => repo::folders::DEVICE_DELIMITER.to_owned(),
+        // Exchange folder names are shown as they are, one level each.
+        MailProtocol::Ews => repo::folders::DEVICE_DELIMITER.to_owned(),
     }
 }
 
@@ -1141,7 +1151,7 @@ pub struct Core {
     /// Whether downloading ahead of time waits on a metered connection
     /// (#253).
     metered: Arc<net::metered::Metered>,
-    /// Flectar Mail Sync: this device's setup kept the same on the user's other
+    /// Better Mail Sync: this device's setup kept the same on the user's other
     /// devices.
     device_sync: Arc<device_sync::Service>,
     /// Set once the startup has started the account workers.
@@ -1531,7 +1541,7 @@ impl Core {
             tokio::spawn(async move { c.prefetch_loop().await });
         }
 
-        // Flectar Mail Sync, when this device has it on.
+        // Better Mail Sync, when this device has it on.
         {
             let c = core.clone();
             tokio::spawn(async move { c.device_sync_loop().await });
@@ -2002,7 +2012,7 @@ impl Core {
                     }
                     // The next sync weighs skipped server messages against
                     // the new boundary.
-                    MailProtocol::Pop3 => {}
+                    MailProtocol::Pop3 | MailProtocol::Ews => {}
                     MailProtocol::Local => {
                         return Err(CoreError::Other(
                             "mail kept on this device has no server history".into(),
@@ -2078,6 +2088,12 @@ impl Core {
                             "POP3 accounts keep sent mail on this device".into(),
                         ));
                     }
+                    // Exchange files sent mail on its server.
+                    MailProtocol::Ews => {
+                        return Err(CoreError::Other(
+                            "Exchange accounts keep sent mail on the server".into(),
+                        ));
+                    }
                     MailProtocol::Local => {
                         return Err(CoreError::Other(
                             "mail kept on this device is never sent".into(),
@@ -2115,6 +2131,7 @@ impl Core {
                     MailProtocol::Gmail
                     | MailProtocol::Jmap
                     | MailProtocol::Pop3
+                    | MailProtocol::Ews
                     | MailProtocol::Local => {
                         return Err(CoreError::Other(
                             "only IMAP accounts have folder subscriptions".into(),
@@ -2380,7 +2397,7 @@ impl Core {
 
     /// Hide a folder, with the folders in it, from the sidebar and the Move
     /// to list, or show it again (#253). Its mail still syncs, and the other
-    /// devices of Flectar Mail Sync hide it too.
+    /// devices of Better Mail Sync hide it too.
     pub async fn set_folder_hidden(&self, folder_id: i64, hidden: bool) -> Result<()> {
         let (account_id, settings) = self
             .db
@@ -2627,6 +2644,7 @@ impl Core {
                     MailProtocol::Gmail
                     | MailProtocol::Imap
                     | MailProtocol::Jmap
+                    | MailProtocol::Ews
                     | MailProtocol::Local => {
                         return Err(CoreError::Other(
                             "only POP3 accounts remove downloaded mail from their server".into(),
@@ -2668,6 +2686,10 @@ impl Core {
                 .check_pop3_smtp(&mut args, 0)
                 .await
                 .map(drop)
+                .map_err(|error| error.to_string()),
+            MailProtocol::Ews => self
+                .check_ews(&mut args, 0)
+                .await
                 .map_err(|error| error.to_string()),
             MailProtocol::Gmail => Err(gmail_needs_google_sign_in().to_string()),
             MailProtocol::Local => Err(local_mail_has_no_server().to_string()),
@@ -2711,6 +2733,33 @@ impl Core {
         imap::logout(session).await;
         mailbox_result?;
         check_smtp(args, id).await
+    }
+
+    /// Checks an Exchange account's EWS endpoint and sign-in by asking for
+    /// the Inbox.
+    async fn check_ews(&self, args: &mut AddPasswordAccountArgs, id: i64) -> Result<()> {
+        let _ = id;
+        let url = crate::exchange::client::ews_url(&args.incoming_host);
+        let client =
+            crate::exchange::client::EwsClient::connect(&url, &args.username, &args.password)
+                .await
+                .map_err(|error| match error {
+                    CoreError::Auth(message) => CoreError::Auth(message),
+                    other => other,
+                })?;
+        client
+            .call(ews::get_folder::GetFolder {
+                folder_shape: ews::FolderShape {
+                    base_shape: ews::BaseShape::IdOnly,
+                },
+                folder_ids: vec![ews::BaseFolderId::DistinguishedFolderId {
+                    id: "inbox".to_string(),
+                    change_key: None,
+                    mailbox: None,
+                }],
+            })
+            .await?;
+        Ok(())
     }
 
     /// Returns what the POP3 server announced, which the first sync has to
@@ -2807,6 +2856,17 @@ impl Core {
             MailProtocol::Jmap => {
                 args.jmap_url =
                     crate::jmap::client::normalize_base_url(&args.jmap_url, &args.email)?;
+            }
+            MailProtocol::Ews => {
+                if args.incoming_host.is_empty() {
+                    return Err(CoreError::Auth(
+                        "the Exchange server's host is required".into(),
+                    ));
+                }
+                // The EWS endpoint is HTTPS.
+                if args.incoming_port == 0 {
+                    args.incoming_port = 443;
+                }
             }
             MailProtocol::Gmail => return Err(gmail_needs_google_sign_in()),
             MailProtocol::Local => return Err(local_mail_has_no_server()),
@@ -2937,6 +2997,11 @@ impl Core {
                     )
                     .await?,
                 );
+                None
+            }
+            MailProtocol::Ews => {
+                net::timeouts::scope(server_timeout, self.check_ews(&mut args, checked_as))
+                    .await?;
                 None
             }
             MailProtocol::Gmail => return Err(gmail_needs_google_sign_in()),
@@ -3474,7 +3539,7 @@ impl Core {
         Ok(())
     }
 
-    /// A password or sign-in was entered here: Flectar Mail Sync shares it
+    /// A password or sign-in was entered here: Better Mail Sync shares it
     /// with the user's other devices.
     async fn share_fresh_sign_in(&self, account_id: i64) {
         let _ = self
@@ -3969,10 +4034,10 @@ impl Core {
     /// database connections usable. This is the in-app equivalent of a fresh
     /// profile; it deliberately does not touch anything on provider servers.
     pub async fn delete_all_local_data(&self) -> Result<()> {
-        // Leave Flectar Mail Sync first: deleting accounts, templates and
+        // Leave Better Mail Sync first: deleting accounts, templates and
         // settings while it runs would delete them on every device.
         if let Err(error) = self.device_sync_leave_for_reset().await {
-            tracing::warn!(%error, "could not turn Flectar Mail Sync off");
+            tracing::warn!(%error, "could not turn Better Mail Sync off");
         }
         let account_ids = self
             .db
@@ -4097,7 +4162,10 @@ impl Core {
     ) -> Result<MailExport> {
         match self.account_protocol(account_id).await? {
             MailProtocol::Pop3 | MailProtocol::Local => {}
-            MailProtocol::Gmail | MailProtocol::Imap | MailProtocol::Jmap => {
+            MailProtocol::Gmail
+            | MailProtocol::Imap
+            | MailProtocol::Jmap
+            | MailProtocol::Ews => {
                 return Err(CoreError::Other(
                     "only POP3 accounts and mail kept on this device are here alone".into(),
                 ));
@@ -5889,6 +5957,12 @@ impl Core {
                     })
                     .await?
             }
+            // Creating folders on an Exchange server is not implemented yet.
+            MailProtocol::Ews => {
+                return Err(CoreError::Other(
+                    "creating folders in Exchange accounts is not supported yet".into(),
+                ));
+            }
             MailProtocol::Pop3 | MailProtocol::Local => {
                 self.db
                     .write(move |conn| {
@@ -6060,6 +6134,12 @@ impl Core {
                     })
                     .await?;
             }
+            // Renaming folders on an Exchange server is not implemented yet.
+            MailProtocol::Ews => {
+                return Err(CoreError::Other(
+                    "renaming folders in Exchange accounts is not supported yet".into(),
+                ));
+            }
             MailProtocol::Pop3 | MailProtocol::Local => {
                 let new_name = parent_prefix
                     .map(|parent| format!("{parent}{delimiter}{name}"))
@@ -6163,6 +6243,12 @@ impl Core {
                 .await?;
                 sync::delete_folder_tree(&self.sync_ctx(), account_id, folder.path, delimiter)
                     .await?;
+            }
+            // Deleting folders on an Exchange server is not implemented yet.
+            MailProtocol::Ews => {
+                return Err(CoreError::Other(
+                    "deleting folders in Exchange accounts is not supported yet".into(),
+                ));
             }
             // The folders and their mail exist only here.
             MailProtocol::Pop3 | MailProtocol::Local => {
@@ -6870,7 +6956,7 @@ impl Core {
     /// Remind the user at `remind_at` unless someone replies by then to the
     /// mail they sent in a conversation: `message_id`, or else the newest
     /// message they sent there. This follows them to every device with
-    /// Flectar Mail Sync. The conversation then comes back to the top of the
+    /// Better Mail Sync. The conversation then comes back to the top of the
     /// inbox until a reply arrives or the user dismisses it.
     pub async fn set_reply_reminder(
         &self,
@@ -7579,7 +7665,10 @@ impl Core {
                 // recipient lists must never cause a plaintext server upload.
                 let uploads_drafts = match mail_protocol {
                     MailProtocol::Gmail | MailProtocol::Jmap => true,
-                    MailProtocol::Imap | MailProtocol::Pop3 | MailProtocol::Local => false,
+                    MailProtocol::Imap
+                    | MailProtocol::Pop3
+                    | MailProtocol::Ews
+                    | MailProtocol::Local => false,
                 };
                 let sync_remote_account = if !security.enabled() && uploads_drafts {
                     tx.execute(
@@ -7927,7 +8016,10 @@ impl Core {
                         )?;
                         nudge_account = Some(row.0);
                     }
-                    MailProtocol::Imap | MailProtocol::Pop3 | MailProtocol::Local => {
+                    MailProtocol::Imap
+                    | MailProtocol::Pop3
+                    | MailProtocol::Ews
+                    | MailProtocol::Local => {
                         // Purely local drafts have no remote copy to preserve.
                         staged_paths = repo::messages::take_draft_attachment_paths(conn, draft_id)?;
                         repo::messages::delete(conn, draft_id)?;
@@ -8031,7 +8123,7 @@ impl Core {
         crate::mail_security::Gpg::default()
             .preflight(&policy, &sender, &recipients)
             .await?;
-        // With Flectar Mail Sync, a scheduled send can go out from any of
+        // With Better Mail Sync, a scheduled send can go out from any of
         // the user's devices: a Gmail or JMAP draft waits on the mail
         // server, and an IMAP or POP3 message travels in its record. A
         // protected draft never reaches the mail server, so a Gmail or JMAP
@@ -8247,6 +8339,7 @@ impl Core {
             | MailProtocol::Gmail
             | MailProtocol::Imap
             | MailProtocol::Jmap
+            | MailProtocol::Ews
             | MailProtocol::Local => {
                 return Err(error);
             }
@@ -10928,7 +11021,7 @@ impl Core {
         if prompt.is_empty() {
             return Ok(AiAutomationPlan {
                 issues: vec![
-                    "Describe the emails to match and what Flectar Mail should do.".into(),
+                    "Describe the emails to match and what Better Mail should do.".into(),
                 ],
                 ..AiAutomationPlan::default()
             });
@@ -10948,7 +11041,7 @@ impl Core {
 
     pub async fn set_ai_key(&self, api_key: String) -> Result<()> {
         if api_key.trim().is_empty() {
-            // Only this key: account 0 also holds this device's Flectar Mail Sync
+            // Only this key: account 0 also holds this device's Better Mail Sync
             // keys, the translation services' keys and the passwords of the
             // services files go by link from.
             return credentials::delete_async(self.credentials.clone(), 0, Slot::AiApiKey).await;
@@ -13691,7 +13784,7 @@ async fn stage_draft_attachment(
 }
 
 /// Schedule `draft` to go out at `send_at` from whichever of the user's
-/// devices claims it first, through Flectar Mail Sync, as device `me`.
+/// devices claims it first, through Better Mail Sync, as device `me`.
 /// This device holds its send until then; the draft's latest edit uploads
 /// first, under a Message-ID the other devices find it by. Scheduling a
 /// shared draft again moves it. Returns the send's action id.
@@ -15260,7 +15353,7 @@ mod held_send_tests {
 
     #[tokio::test]
     async fn stopping_a_send_the_other_devices_cant_hear_of_says_it_may_still_go_out() {
-        // Without Flectar Mail Sync, the cancel reaches no other device.
+        // Without Better Mail Sync, the cancel reaches no other device.
         for delete in [false, true] {
             let tmp = tempfile::tempdir().unwrap();
             let core = Core::start(Paths::for_tests(tmp.path())).await.unwrap();
@@ -21045,7 +21138,7 @@ mod label_list_visibility_tests {
                 serde_json::json!({"providerId": "Label_1", "listVisibility": "labelHide"})
             )]
         );
-        // A label of Flectar Mail's own isn't in Gmail's label list.
+        // A label of Better Mail's own isn't in Gmail's label list.
         assert!(
             core.set_label_list_visibility(41, LabelListVisibility::Hide)
                 .await

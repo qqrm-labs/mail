@@ -227,6 +227,11 @@ impl crate::Core {
         let protocol = self.account_protocol(account_id).await?;
         match protocol {
             MailProtocol::Pop3 | MailProtocol::Local => {}
+            MailProtocol::Ews => {
+                return Err(CoreError::Other(
+                    "importing mail into Exchange accounts is not supported yet".into(),
+                ));
+            }
             MailProtocol::Gmail | MailProtocol::Imap | MailProtocol::Jmap => {
                 return self
                     .upload_mail(
