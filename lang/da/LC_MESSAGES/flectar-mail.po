@@ -295,7 +295,7 @@ msgstr "API-nøgle, hvis serveren beder om en"
 
 #: ui/ai.slint:209 ui/components/account-mail-preferences.slint:653
 #: ui/dialogs/saved-search-dialog.slint:121 ui/network.slint:423
-#: ui/translation.slint:390 ui/views/mail-reading-pane.slint:2737
+#: ui/translation.slint:390 ui/views/mail-reading-pane.slint:2742
 msgid "Save"
 msgstr "Gem"
 
@@ -651,7 +651,7 @@ msgctxt "time of day"
 msgid "AM"
 msgstr "AM"
 
-#: ui/app.slint:260 ui/views/mail-list-pane.slint:827
+#: ui/app.slint:260 ui/views/mail-list-pane.slint:830
 msgid "Yesterday"
 msgstr "I går"
 
@@ -776,7 +776,7 @@ msgstr "Samtalehistorik tilgængelig"
 msgid "New address-book entry"
 msgstr "Ny adressebogsindgang"
 
-#: ui/app.slint:296 ui/app.slint:1725 ui/components/composer-fields.slint:123
+#: ui/app.slint:296 ui/app.slint:1728 ui/components/composer-fields.slint:123
 #: ui/components/email-composer.slint:62
 msgid "No connected account"
 msgstr "Ingen tilknyttet konto"
@@ -800,7 +800,7 @@ msgid "New message"
 msgstr "Ny besked"
 
 #: ui/app.slint:303 ui/reader-window.slint:46
-#: ui/views/mail-list-pane.slint:1501
+#: ui/views/mail-list-pane.slint:1508
 msgid "(No subject)"
 msgstr "(Intet emne)"
 
@@ -822,7 +822,7 @@ msgid "Open"
 msgstr "Åbn"
 
 #: ui/app.slint:312 ui/components/rule-editor.slint:69
-#: ui/views/mail-list-pane.slint:1027 ui/views/mail-list-pane.slint:1964
+#: ui/views/mail-list-pane.slint:1030 ui/views/mail-list-pane.slint:1972
 #: ui/views/mail-reading-pane.slint:1184
 msgid "Mark as read"
 msgstr "Markér som læst"
@@ -840,7 +840,7 @@ msgstr[0] "{n} ulæst samtale"
 msgstr[1] "{n} ulæste samtaler"
 
 #: ui/app.slint:319 ui/components/rule-editor.slint:71
-#: ui/dialogs/settings-dialog.slint:4303 ui/views/mail-list-pane.slint:1783
+#: ui/dialogs/settings-dialog.slint:4303 ui/views/mail-list-pane.slint:1791
 #: ui/views/mail-reading-pane.slint:612
 msgid "Archive"
 msgstr "Arkivér"
@@ -879,7 +879,7 @@ msgstr "Afvis"
 msgid "Today"
 msgstr "I dag"
 
-#: ui/app.slint:331 ui/dialogs/when-dialog.slint:36
+#: ui/app.slint:331 ui/dialogs/when-dialog.slint:41
 msgid "Tomorrow"
 msgstr "I morgen"
 
@@ -3145,7 +3145,7 @@ msgid "Add an account to send mail."
 msgstr "Tilføj en konto for at sende e-mail."
 
 #: ui/app.slint:936 ui/components/sidebar.slint:626
-#: ui/dialogs/move-dialog.slint:61 ui/views/mail-list-pane.slint:1145
+#: ui/dialogs/move-dialog.slint:61 ui/views/mail-list-pane.slint:1148
 msgid "On this device"
 msgstr "På denne enhed"
 
@@ -3747,69 +3747,69 @@ msgstr "Indlæser besked…"
 msgid "Flectar Mail"
 msgstr "Flectar Mail"
 
-#: ui/app.slint:2003 ui/app.slint:2016
+#: ui/app.slint:2006 ui/app.slint:2019
 msgid "Global Labels (local only)"
 msgstr "Globale labels (kun lokale)"
 
-#: ui/app.slint:3010
+#: ui/app.slint:3014
 msgid "Drop to start a new message"
 msgstr "Slip for at starte en ny besked"
 
-#: ui/app.slint:3018 ui/components/email-composer.slint:1363
+#: ui/app.slint:3022 ui/components/email-composer.slint:1363
 msgid "Pictures go in the text, and other files are attached."
 msgstr "Billeder kommer i teksten, og andre filer vedhæftes."
 
-#: ui/app.slint:3084
+#: ui/app.slint:3088
 msgid "Empty Trash?"
 msgstr "Tøm papirkurven?"
 
-#: ui/app.slint:3084 ui/reader-window.slint:157 ui/views/files-view.slint:684
+#: ui/app.slint:3088 ui/reader-window.slint:157 ui/views/files-view.slint:684
 msgid "Delete permanently?"
 msgstr "Slet permanent?"
 
-#: ui/app.slint:3088
+#: ui/app.slint:3092
 msgid ""
 "Permanently delete all messages in Trash across every connected account?"
 msgstr ""
 "Slet permanent alle beskeder i papirkurven på tværs af alle tilknyttede "
 "konti?"
 
-#: ui/app.slint:3089
+#: ui/app.slint:3093
 msgid "Permanently delete all messages in this account’s Trash?"
 msgstr "Slet permanent alle beskeder i denne kontos papirkurv?"
 
-#: ui/app.slint:3091
+#: ui/app.slint:3095
 msgid "Permanently delete the selected conversations from Trash?"
 msgstr "Slet permanent de valgte samtaler fra papirkurven?"
 
-#: ui/app.slint:3092 ui/reader-window.slint:158
+#: ui/app.slint:3096 ui/reader-window.slint:158
 msgid "Permanently delete this conversation from Trash?"
 msgstr "Slet permanent denne samtale fra papirkurven?"
 
-#: ui/app.slint:3093 ui/app.slint:3145 ui/components/calendar.slint:1307
+#: ui/app.slint:3097 ui/app.slint:3149 ui/components/calendar.slint:1307
 #: ui/reader-window.slint:159
 msgid "This action cannot be undone."
 msgstr "Denne handling kan ikke fortrydes."
 
-#: ui/app.slint:3094 ui/dialogs/settings-dialog.slint:2956
+#: ui/app.slint:3098 ui/dialogs/settings-dialog.slint:2956
 msgid "Empty Trash"
 msgstr "Tøm papirkurven"
 
-#: ui/app.slint:3094 ui/reader-window.slint:160 ui/views/files-view.slint:766
+#: ui/app.slint:3098 ui/reader-window.slint:160 ui/views/files-view.slint:766
 msgid "Delete permanently"
 msgstr "Slet permanent"
 
-#: ui/app.slint:3116
+#: ui/app.slint:3120
 msgid "Move to Trash?"
 msgstr "Flyt til Papirkurv?"
 
-#: ui/app.slint:3119
+#: ui/app.slint:3123
 msgid "This message is scheduled to send. Moving it to Trash cancels the send."
 msgstr ""
 "Denne e-mail er planlagt til afsendelse. Flyttes den til Papirkurv, "
 "annulleres afsendelsen."
 
-#: ui/app.slint:3121
+#: ui/app.slint:3125
 msgid ""
 "This conversation has a scheduled message. Moving it to Trash cancels the "
 "send."
@@ -3823,7 +3823,7 @@ msgstr[1] ""
 "Denne samtale har {n} planlagte e-mails. Flyttes de til Papirkurv, "
 "annulleres afsendelserne."
 
-#: ui/app.slint:3122
+#: ui/app.slint:3126
 msgid ""
 "The selected mail has a scheduled message. Moving it to Trash cancels the "
 "send."
@@ -3837,7 +3837,7 @@ msgstr[1] ""
 "Den valgte e-mail har {n} planlagte e-mails. Flyttes de til Papirkurv, "
 "annulleres afsendelserne."
 
-#: ui/app.slint:3123
+#: ui/app.slint:3127
 msgid "Undo brings the mail back, but the send stays cancelled."
 msgid_plural "Undo brings the mail back, but the sends stay cancelled."
 msgstr[0] ""
@@ -3845,55 +3845,55 @@ msgstr[0] ""
 msgstr[1] ""
 "Fortryd henter e-mailen tilbage, men afsendelserne forbliver annulleret."
 
-#: ui/app.slint:3124
+#: ui/app.slint:3128
 msgid "Move to Trash"
 msgstr "Flyt til Papirkurv"
 
-#: ui/app.slint:3142
+#: ui/app.slint:3146
 msgid "Mark all as read?"
 msgstr "Markér alle som læst?"
 
-#: ui/app.slint:3144
+#: ui/app.slint:3148
 msgid "All unread messages in {} will be marked as read."
 msgstr "Alle ulæste beskeder i {} markeres som læst."
 
-#: ui/app.slint:3146
+#: ui/app.slint:3150
 msgid "Mark all as read"
 msgstr "Markér alle som læst"
 
-#: ui/app.slint:3164
+#: ui/app.slint:3168
 msgid "Run this rule on the Inbox?"
 msgstr "Kør denne regel på Indbakken?"
 
-#: ui/app.slint:3166
+#: ui/app.slint:3170
 msgid "It matches one message there now."
 msgid_plural "It matches {n} messages there now."
 msgstr[0] "Den matcher én besked der nu."
 msgstr[1] "Den matcher {n} beskeder der nu."
 
-#: ui/app.slint:3168
+#: ui/app.slint:3172
 msgid "One more can only be checked once its body is downloaded."
 msgid_plural "{n} more can only be checked once their bodies are downloaded."
 msgstr[0] "Én mere kan først tjekkes, når dens brødtekst er downloadet."
 msgstr[1] "{n} flere kan først tjekkes, når deres brødtekst er downloadet."
 
-#: ui/app.slint:3169
+#: ui/app.slint:3173
 msgid "Undo takes it back."
 msgstr "Fortryd henter den tilbage."
 
-#: ui/app.slint:3170
+#: ui/app.slint:3174
 msgid "Run rule"
 msgstr "Kør regel"
 
-#: ui/app.slint:3189
+#: ui/app.slint:3193
 msgid "Replace changes made elsewhere?"
 msgstr "Erstat ændringer foretaget andre steder?"
 
-#: ui/app.slint:3190
+#: ui/app.slint:3194
 msgid "Run replies before your filters?"
 msgstr "Kør automatiske svar før dine filtre?"
 
-#: ui/app.slint:3193
+#: ui/app.slint:3197
 msgid ""
 "The automatic replies script Flectar Mail keeps on your server was changed "
 "outside Flectar Mail."
@@ -3901,7 +3901,7 @@ msgstr ""
 "Scriptet til automatiske svar, som Flectar Mail opbevarer på din server, er "
 "blevet ændret uden for Flectar Mail."
 
-#: ui/app.slint:3194
+#: ui/app.slint:3198
 msgid ""
 "Your server runs this filter script of yours. Flectar Mail would run the "
 "automatic replies first, then your script, unchanged."
@@ -3909,44 +3909,44 @@ msgstr ""
 "Din server kører dette filter-script fra dig. Flectar Mail ville køre de "
 "automatiske svar først og derefter dit script uændret."
 
-#: ui/app.slint:3196
+#: ui/app.slint:3200
 msgid "Saving replaces those changes with what you set here."
 msgstr "Når du gemmer, erstattes de ændringer med det, du har indstillet her."
 
-#: ui/app.slint:3197
+#: ui/app.slint:3201
 msgid "Your filters keep running, also once replies are off."
 msgstr ""
 "Dine filtre fortsætter med at køre, også når automatiske svar er slået fra."
 
-#: ui/app.slint:3198
+#: ui/app.slint:3202
 msgid "Replace changes"
 msgstr "Erstat ændringer"
 
-#: ui/app.slint:3198
+#: ui/app.slint:3202
 msgid "Run both"
 msgstr "Kør begge"
 
-#: ui/app.slint:3436
+#: ui/app.slint:3440
 msgid "Mailbox startup failed"
 msgstr "Opstart af postkasse mislykkedes"
 
-#: ui/app.slint:3442
+#: ui/app.slint:3446
 msgid "Flectar Mail could not open local storage"
 msgstr "Flectar Mail kunne ikke åbne den lokale lagring"
 
-#: ui/app.slint:3455
+#: ui/app.slint:3459
 msgid "Diagnostic ID: {}"
 msgstr "Diagnostik-id: {}"
 
-#: ui/app.slint:3458
+#: ui/app.slint:3462
 msgid "Diagnostic ID {}"
 msgstr "Diagnostik-id {}"
 
-#: ui/app.slint:3463
+#: ui/app.slint:3467
 msgid "Retry"
 msgstr "Prøv igen"
 
-#: ui/app.slint:3471 ui/components/copyable-diagnostic.slint:43
+#: ui/app.slint:3475 ui/components/copyable-diagnostic.slint:43
 msgid "Copy diagnostics"
 msgstr "Kopiér diagnostik"
 
@@ -4245,7 +4245,7 @@ msgstr "Tilføj afsenderadresse"
 #: ui/dialogs/settings-dialog.slint:5330 ui/dialogs/settings-dialog.slint:5663
 #: ui/link-services.slint:132 ui/network.slint:434
 #: ui/shared-mailboxes.slint:163 ui/views/files-view.slint:571
-#: ui/views/mail-reading-pane.slint:2732
+#: ui/views/mail-reading-pane.slint:2737
 msgid "Cancel"
 msgstr "Annullér"
 
@@ -4556,12 +4556,12 @@ msgid "Export decrypted message"
 msgstr "Eksportér dekrypteret besked"
 
 #: ui/components/account-mail-preferences.slint:729
-#: ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:90
+#: ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96
 #: ui/components/rule-editor.slint:348 ui/device-sync.slint:1419
 #: ui/dialogs/import-dialog.slint:317
 #: ui/dialogs/rendering-info-dialog.slint:171
 #: ui/dialogs/settings-dialog.slint:5070 ui/dialogs/settings-dialog.slint:5416
-#: ui/dialogs/when-dialog.slint:200 ui/folder-visibility.slint:137
+#: ui/dialogs/when-dialog.slint:328 ui/folder-visibility.slint:137
 #: ui/views/files-view.slint:604 ui/views/files-view.slint:801
 #: ui/window-chrome.slint:201
 msgid "Close"
@@ -4740,7 +4740,7 @@ msgid "Setup for the chosen app"
 msgstr "Opsætning til den valgte app"
 
 #: ui/components/agent-access-page.slint:277 ui/device-sync.slint:1225
-#: ui/views/mail-reading-pane.slint:2119
+#: ui/views/mail-reading-pane.slint:2122
 msgid "Copy"
 msgstr "Kopiér"
 
@@ -5272,7 +5272,7 @@ msgstr "Indsæt billede"
 msgid "Email templates"
 msgstr "E-mailskabeloner"
 
-#: ui/components/composer-actions.slint:613 ui/dialogs/when-dialog.slint:107
+#: ui/components/composer-actions.slint:613 ui/dialogs/when-dialog.slint:239
 msgid "Remind me if no reply"
 msgstr "Påmind mig, hvis intet svar"
 
@@ -5344,7 +5344,7 @@ msgstr "Sender…"
 msgid "Send"
 msgstr "Send"
 
-#: ui/components/composer-actions.slint:979 ui/dialogs/when-dialog.slint:106
+#: ui/components/composer-actions.slint:979 ui/dialogs/when-dialog.slint:238
 msgid "Schedule send"
 msgstr "Planlæg afsendelse"
 
@@ -5515,17 +5515,17 @@ msgid "Keep"
 msgstr "Behold"
 
 #: ui/components/composer-fields.slint:14 ui/views/mail-reading-pane.slint:594
-#: ui/views/mail-reading-pane.slint:2480
+#: ui/views/mail-reading-pane.slint:2485
 msgid "Reply"
 msgstr "Svar"
 
 #: ui/components/composer-fields.slint:15 ui/views/mail-reading-pane.slint:595
-#: ui/views/mail-reading-pane.slint:2488
+#: ui/views/mail-reading-pane.slint:2493
 msgid "Reply all"
 msgstr "Svar alle"
 
 #: ui/components/composer-fields.slint:16 ui/views/mail-reading-pane.slint:596
-#: ui/views/mail-reading-pane.slint:2496
+#: ui/views/mail-reading-pane.slint:2501
 msgid "Forward"
 msgstr "Videresend"
 
@@ -5619,7 +5619,7 @@ msgstr "Til"
 msgid "Off"
 msgstr "Fra"
 
-#: ui/components/controls.slint:204 ui/views/mail-list-pane.slint:961
+#: ui/components/controls.slint:204 ui/views/mail-list-pane.slint:964
 msgid "Clear selection"
 msgstr "Ryd markering"
 
@@ -5659,25 +5659,25 @@ msgstr "Forrige fane"
 msgid "Next year"
 msgstr "Næste fane"
 
-#: ui/components/date-field.slint:532
+#: ui/components/date-field.slint:532 ui/dialogs/when-dialog.slint:196
 #, fuzzy
 #| msgid "Enter the date as YYYY-MM-DD and a time, such as {}."
 msgid "Enter a date such as {}"
 msgstr "Indtast datoen som YYYY-MM-DD og et klokkeslæt, f.eks. {}."
 
-#: ui/components/date-field.slint:544
+#: ui/components/date-field.slint:546
 #, fuzzy
 #| msgid "Choose a profile for {}"
 msgid "Choose a date from {} to {}"
 msgstr "Vælg en profil til {}"
 
-#: ui/components/date-field.slint:545
+#: ui/components/date-field.slint:547
 #, fuzzy
 #| msgid "Choose a time in the future."
 msgid "Choose a date on or after {}"
 msgstr "Vælg et tidspunkt i fremtiden."
 
-#: ui/components/date-field.slint:546
+#: ui/components/date-field.slint:548
 #, fuzzy
 #| msgid "Choose a profile for {}"
 msgid "Choose a date on or before {}"
@@ -6607,18 +6607,18 @@ msgid "Add label"
 msgstr "Tilføj label"
 
 #: ui/components/rule-editor.slint:70 ui/components/rule-editor.slint:80
-#: ui/views/mail-list-pane.slint:1761 ui/views/mail-reading-pane.slint:599
+#: ui/views/mail-list-pane.slint:1769 ui/views/mail-reading-pane.slint:599
 msgid "Star message"
 msgstr "Sæt stjerne på besked"
 
 #: ui/components/rule-editor.slint:72 ui/components/rule-editor.slint:82
-#: ui/views/mail-list-pane.slint:1001 ui/views/mail-list-pane.slint:1974
+#: ui/views/mail-list-pane.slint:1004 ui/views/mail-list-pane.slint:1982
 #: ui/views/mail-reading-pane.slint:1203
 msgid "Move to trash"
 msgstr "Flyt til papirkurven"
 
 #: ui/components/rule-editor.slint:73 ui/components/rule-editor.slint:83
-#: ui/views/mail-list-pane.slint:992 ui/views/mail-reading-pane.slint:618
+#: ui/views/mail-list-pane.slint:995 ui/views/mail-reading-pane.slint:618
 msgid "Move to spam"
 msgstr "Flyt til spam"
 
@@ -7056,7 +7056,7 @@ msgid "Checking for new mail…"
 msgstr "Tjekker for ny e-mail…"
 
 #: ui/components/sidebar-controls.slint:579
-#: ui/dialogs/settings-dialog.slint:3577 ui/views/mail-list-pane.slint:885
+#: ui/dialogs/settings-dialog.slint:3577 ui/views/mail-list-pane.slint:888
 msgid "Check for new mail"
 msgstr "Søg efter ny e-mail"
 
@@ -7082,7 +7082,7 @@ msgstr "Flectar Mail {} er ude. Åbn dets udgivelsesside."
 msgid "Hide until the next version"
 msgstr "Skjul indtil næste version"
 
-#: ui/components/sidebar.slint:200 ui/views/mail-list-pane.slint:1933
+#: ui/components/sidebar.slint:200 ui/views/mail-list-pane.slint:1941
 msgid "New email"
 msgstr "Ny e-mail"
 
@@ -8580,7 +8580,7 @@ msgstr "Opret på øverste niveau"
 msgid "Inside “{}”"
 msgstr "Inde i ”{}”"
 
-#: ui/dialogs/folder-dialog.slint:188 ui/views/mail-reading-pane.slint:2679
+#: ui/dialogs/folder-dialog.slint:188 ui/views/mail-reading-pane.slint:2684
 msgid "Create label"
 msgstr "Opret label"
 
@@ -9421,7 +9421,7 @@ msgid "Save settings"
 msgstr "Gem indstillinger"
 
 #: ui/dialogs/rendering-info-dialog.slint:30
-#: ui/views/mail-reading-pane.slint:2584
+#: ui/views/mail-reading-pane.slint:2589
 msgid "About email rendering"
 msgstr "Om e-mailgengivelse"
 
@@ -9508,7 +9508,7 @@ msgid "Open Storage to calculate local usage."
 msgstr "Åbn Lagerplads for at beregne lokalt forbrug."
 
 #: ui/dialogs/settings-dialog.slint:267 ui/views/mail-reading-pane.slint:1731
-#: ui/views/mail-reading-pane.slint:2253
+#: ui/views/mail-reading-pane.slint:2256
 msgid "Attachments"
 msgstr "Vedhæftede filer"
 
@@ -9703,7 +9703,7 @@ msgstr "6 måneder · Anbefalet"
 msgid "1 year"
 msgstr "1 år"
 
-#: ui/dialogs/settings-dialog.slint:903 ui/views/mail-list-pane.slint:869
+#: ui/dialogs/settings-dialog.slint:903 ui/views/mail-list-pane.slint:872
 msgid "All mail"
 msgstr "Al e-mail"
 
@@ -11661,7 +11661,7 @@ msgstr "Tag en netop sendt besked tilbage"
 msgid "Check every account for new mail"
 msgstr "Tjek alle konti for ny e-mail"
 
-#: ui/dialogs/settings-dialog.slint:4302 ui/views/mail-list-pane.slint:867
+#: ui/dialogs/settings-dialog.slint:4302 ui/views/mail-list-pane.slint:870
 msgid "Search mail"
 msgstr "Søg i e-mail"
 
@@ -11709,7 +11709,7 @@ msgstr "Find i besked"
 msgid "Reset zoom"
 msgstr "Nulstil zoom"
 
-#: ui/dialogs/settings-dialog.slint:4321 ui/views/mail-reading-pane.slint:2167
+#: ui/dialogs/settings-dialog.slint:4321 ui/views/mail-reading-pane.slint:2170
 msgid "Caret browsing"
 msgstr "Tekstmarkørnavigation"
 
@@ -12120,7 +12120,7 @@ msgstr "Profilnavn"
 msgid "Personal or Work"
 msgstr "Privat eller Arbejde"
 
-#: ui/dialogs/settings-dialog.slint:5427 ui/views/mail-reading-pane.slint:2701
+#: ui/dialogs/settings-dialog.slint:5427 ui/views/mail-reading-pane.slint:2706
 msgid "Color"
 msgstr "Farve"
 
@@ -12460,77 +12460,85 @@ msgstr "Opsig abonnement"
 msgid "Keep them"
 msgstr "Behold dem"
 
-#: ui/dialogs/when-dialog.slint:35
+#: ui/dialogs/when-dialog.slint:40
 msgid "Later today"
 msgstr "Senere i dag"
 
-#: ui/dialogs/when-dialog.slint:37
+#: ui/dialogs/when-dialog.slint:42
 msgid "This weekend"
 msgstr "I weekenden"
 
-#: ui/dialogs/when-dialog.slint:38
+#: ui/dialogs/when-dialog.slint:43
 msgid "Next week"
 msgstr "Næste uge"
 
-#: ui/dialogs/when-dialog.slint:39
+#: ui/dialogs/when-dialog.slint:44
 msgid "Tomorrow morning"
 msgstr "I morgen tidligt"
 
-#: ui/dialogs/when-dialog.slint:40
+#: ui/dialogs/when-dialog.slint:45
 msgid "Tomorrow afternoon"
 msgstr "I morgen eftermiddag"
 
-#: ui/dialogs/when-dialog.slint:41
+#: ui/dialogs/when-dialog.slint:46
 msgid "Monday morning"
 msgstr "Mandag morgen"
 
-#: ui/dialogs/when-dialog.slint:42
+#: ui/dialogs/when-dialog.slint:47
 msgid "In 3 days"
 msgstr "Om 3 dage"
 
-#: ui/dialogs/when-dialog.slint:43
+#: ui/dialogs/when-dialog.slint:48
 msgid "In a week"
 msgstr "Om en uge"
 
-#: ui/dialogs/when-dialog.slint:44
+#: ui/dialogs/when-dialog.slint:49
 msgid "Don't remind me"
 msgstr "Påmind mig ikke"
 
-#: ui/dialogs/when-dialog.slint:108
-msgid "Snooze until"
-msgstr "Udskyd til"
-
-#: ui/dialogs/when-dialog.slint:109
-msgid "Schedule"
-msgstr "Planlæg"
-
-#: ui/dialogs/when-dialog.slint:110
-msgid "Remind me"
-msgstr "Påmind mig"
-
-#: ui/dialogs/when-dialog.slint:111
-msgid "Snooze"
-msgstr "Udskyd"
-
-#: ui/dialogs/when-dialog.slint:267
-msgid "Pick date and time"
-msgstr "Vælg dato og tid"
-
-#: ui/dialogs/when-dialog.slint:279 ui/dialogs/when-dialog.slint:306
+#: ui/dialogs/when-dialog.slint:166 ui/views/mail-reading-pane.slint:281
 msgid "Date"
 msgstr "Dato"
 
-#: ui/dialogs/when-dialog.slint:287 ui/dialogs/when-dialog.slint:314
+#: ui/dialogs/when-dialog.slint:167
+#, fuzzy
+#| msgid "Choose folders"
+msgid "Choose date"
+msgstr "Vælg mapper"
+
+#: ui/dialogs/when-dialog.slint:181
 msgid "Time"
 msgstr "Tid"
 
-#: ui/dialogs/when-dialog.slint:327
+#: ui/dialogs/when-dialog.slint:182
+#, fuzzy
+#| msgid "Choose folders"
+msgid "Choose time"
+msgstr "Vælg mapper"
+
+#: ui/dialogs/when-dialog.slint:195
 msgid "Choose a time in the future."
 msgstr "Vælg et tidspunkt i fremtiden."
 
-#: ui/dialogs/when-dialog.slint:328
-msgid "Enter the date as YYYY-MM-DD and a time, such as {}."
-msgstr "Indtast datoen som YYYY-MM-DD og et klokkeslæt, f.eks. {}."
+#: ui/dialogs/when-dialog.slint:240
+msgid "Snooze until"
+msgstr "Udskyd til"
+
+#: ui/dialogs/when-dialog.slint:241
+msgid "Schedule"
+msgstr "Planlæg"
+
+#: ui/dialogs/when-dialog.slint:242
+msgid "Remind me"
+msgstr "Påmind mig"
+
+#: ui/dialogs/when-dialog.slint:243
+msgid "Snooze"
+msgstr "Udskyd"
+
+#: ui/dialogs/when-dialog.slint:395
+msgid "Pick date and time"
+msgstr "Vælg dato og tid"
 
 #: ui/event-reminders.slint:21 ui/event-reminders.slint:52
 msgid "At the time of the event"
@@ -12706,7 +12714,7 @@ msgstr ""
 msgid "Inbox"
 msgstr "Indbakke"
 
-#: ui/mailbox-words.slint:11 ui/views/mail-list-pane.slint:871
+#: ui/mailbox-words.slint:11 ui/views/mail-list-pane.slint:874
 msgid "Starred"
 msgstr "Med stjerne"
 
@@ -13937,7 +13945,7 @@ msgstr "Fortsæt"
 msgid "Reviewed as completed"
 msgstr "Gennemgået som fuldført"
 
-#: ui/views/mail-list-pane.slint:105 ui/views/mail-list-pane.slint:821
+#: ui/views/mail-list-pane.slint:105 ui/views/mail-list-pane.slint:824
 msgid "Copied verification code {}"
 msgstr "Kopierede verifikationskode {}"
 
@@ -14005,174 +14013,174 @@ msgstr "Søger på serveren…"
 msgid "Show earlier mail"
 msgstr "Vis tidligere e-mail"
 
-#: ui/views/mail-list-pane.slint:828
+#: ui/views/mail-list-pane.slint:831
 msgid "This week"
 msgstr "Denne uge"
 
-#: ui/views/mail-list-pane.slint:829
+#: ui/views/mail-list-pane.slint:832
 msgid "Last week"
 msgstr "Sidste uge"
 
-#: ui/views/mail-list-pane.slint:830
+#: ui/views/mail-list-pane.slint:833
 msgid "This month"
 msgstr "Denne måned"
 
-#: ui/views/mail-list-pane.slint:831
+#: ui/views/mail-list-pane.slint:834
 msgid "Last month"
 msgstr "Sidste måned"
 
-#: ui/views/mail-list-pane.slint:832
+#: ui/views/mail-list-pane.slint:835
 msgid "Earlier"
 msgstr "Tidligere"
 
-#: ui/views/mail-list-pane.slint:861
+#: ui/views/mail-list-pane.slint:864
 msgid "Show folders"
 msgstr "Vis mapper"
 
-#: ui/views/mail-list-pane.slint:861
+#: ui/views/mail-list-pane.slint:864
 msgid "Hide folders"
 msgstr "Skjul mapper"
 
-#: ui/views/mail-list-pane.slint:865
+#: ui/views/mail-list-pane.slint:868
 msgid "An account can't check mail"
 msgstr "En konto kan ikke tjekke e-mail"
 
-#: ui/views/mail-list-pane.slint:870
+#: ui/views/mail-list-pane.slint:873
 msgid "Unread"
 msgstr "Ulæst"
 
-#: ui/views/mail-list-pane.slint:872 ui/views/mail-list-pane.slint:1207
+#: ui/views/mail-list-pane.slint:875 ui/views/mail-list-pane.slint:1210
 msgid "Has attachments"
 msgstr "Har vedhæftede filer"
 
-#: ui/views/mail-list-pane.slint:879
+#: ui/views/mail-list-pane.slint:882
 msgid "Filter and sort mail"
 msgstr "Filtrér og sortér e-mail"
 
-#: ui/views/mail-list-pane.slint:885
+#: ui/views/mail-list-pane.slint:888
 msgid "Synchronizing mail"
 msgstr "Synkroniserer e-mail"
 
-#: ui/views/mail-list-pane.slint:961
+#: ui/views/mail-list-pane.slint:964
 msgid "Select all messages on this page"
 msgstr "Vælg alle beskeder på denne side"
 
-#: ui/views/mail-list-pane.slint:983
+#: ui/views/mail-list-pane.slint:986
 msgid "Archive selected message"
 msgstr "Arkivér valgt besked"
 
-#: ui/views/mail-list-pane.slint:1001
+#: ui/views/mail-list-pane.slint:1004
 msgid "Delete selected permanently"
 msgstr "Slet valgte permanent"
 
-#: ui/views/mail-list-pane.slint:1014 ui/views/mail-list-pane.slint:1020
+#: ui/views/mail-list-pane.slint:1017 ui/views/mail-list-pane.slint:1023
 #: ui/views/mail-reading-pane.slint:1423
 msgid "More message actions"
 msgstr "Flere beskedhandlinger"
 
-#: ui/views/mail-list-pane.slint:1022
+#: ui/views/mail-list-pane.slint:1025
 msgid "Open in new tabs"
 msgstr "Åbn i nye faner"
 
-#: ui/views/mail-list-pane.slint:1022 ui/views/mail-list-pane.slint:1959
+#: ui/views/mail-list-pane.slint:1025 ui/views/mail-list-pane.slint:1967
 msgid "Open in new tab"
 msgstr "Åbn i ny fane"
 
-#: ui/views/mail-list-pane.slint:1023 ui/views/mail-list-pane.slint:1969
+#: ui/views/mail-list-pane.slint:1026 ui/views/mail-list-pane.slint:1977
 msgid "Move to…"
 msgstr "Flyt til…"
 
-#: ui/views/mail-list-pane.slint:1024 ui/views/mail-list-pane.slint:1970
+#: ui/views/mail-list-pane.slint:1027 ui/views/mail-list-pane.slint:1978
 msgid "Copy to…"
 msgstr "Kopiér til…"
 
-#: ui/views/mail-list-pane.slint:1025 ui/views/mail-reading-pane.slint:597
+#: ui/views/mail-list-pane.slint:1028 ui/views/mail-reading-pane.slint:597
 msgid "Forward as attachment"
 msgstr "Videresend som vedhæftet fil"
 
-#: ui/views/mail-list-pane.slint:1026 ui/views/mail-list-pane.slint:1968
+#: ui/views/mail-list-pane.slint:1029 ui/views/mail-list-pane.slint:1976
 msgid "Unsnooze"
 msgstr "Annullér udskydelse"
 
-#: ui/views/mail-list-pane.slint:1026 ui/views/mail-list-pane.slint:1968
+#: ui/views/mail-list-pane.slint:1029 ui/views/mail-list-pane.slint:1976
 msgid "Snooze…"
 msgstr "Udskyd…"
 
-#: ui/views/mail-list-pane.slint:1028 ui/views/mail-list-pane.slint:1772
+#: ui/views/mail-list-pane.slint:1031 ui/views/mail-list-pane.slint:1780
 #: ui/views/mail-reading-pane.slint:611
 msgid "Mark as unread"
 msgstr "Markér som ulæst"
 
-#: ui/views/mail-list-pane.slint:1030 ui/views/mail-list-pane.slint:1761
+#: ui/views/mail-list-pane.slint:1033 ui/views/mail-list-pane.slint:1769
 #: ui/views/mail-reading-pane.slint:599
 msgid "Remove star"
 msgstr "Fjern stjerne"
 
 #. Read out first for an unread message, as its dot comes first in the row.
-#: ui/views/mail-list-pane.slint:1199
+#: ui/views/mail-list-pane.slint:1202
 #, fuzzy
 #| msgid "Unread"
 msgctxt "state of one message"
 msgid "Unread"
 msgstr "Ulæst"
 
-#: ui/views/mail-list-pane.slint:1202
+#: ui/views/mail-list-pane.slint:1205
 msgid "Profile: {}"
 msgstr "Profil: {}"
 
-#: ui/views/mail-list-pane.slint:1203
+#: ui/views/mail-list-pane.slint:1206
 msgid "{} messages"
 msgstr "{} beskeder"
 
-#: ui/views/mail-list-pane.slint:1206
+#: ui/views/mail-list-pane.slint:1209
 msgid "Verification code {}"
 msgstr "Verifikationskode {}"
 
-#: ui/views/mail-list-pane.slint:1208
+#: ui/views/mail-list-pane.slint:1211
 msgid "Replied"
 msgstr "Besvaret"
 
-#: ui/views/mail-list-pane.slint:1209 ui/views/mail-reading-pane.slint:570
+#: ui/views/mail-list-pane.slint:1212 ui/views/mail-reading-pane.slint:570
 msgid "No reply yet"
 msgstr "Intet svar endnu"
 
-#: ui/views/mail-list-pane.slint:1450
+#: ui/views/mail-list-pane.slint:1457
 msgid "{} messages in this conversation"
 msgstr "{} beskeder i denne samtale"
 
-#: ui/views/mail-list-pane.slint:1531
+#: ui/views/mail-list-pane.slint:1539
 msgid "Account: {}"
 msgstr "Konto: {}"
 
-#: ui/views/mail-list-pane.slint:1603
+#: ui/views/mail-list-pane.slint:1611
 msgid "No reply"
 msgstr "Intet svar"
 
-#: ui/views/mail-list-pane.slint:1792 ui/views/mail-list-pane.slint:1974
+#: ui/views/mail-list-pane.slint:1800 ui/views/mail-list-pane.slint:1982
 msgid "Delete permanently…"
 msgstr "Slet permanent…"
 
-#: ui/views/mail-list-pane.slint:1813
+#: ui/views/mail-list-pane.slint:1821
 msgid "Deselect {}"
 msgstr "Fjern markering af {}"
 
-#: ui/views/mail-list-pane.slint:1898 ui/views/onboarding-view.slint:169
+#: ui/views/mail-list-pane.slint:1906 ui/views/onboarding-view.slint:169
 msgid "Opening your mailbox…"
 msgstr "Åbner din postkasse…"
 
-#: ui/views/mail-list-pane.slint:1898
+#: ui/views/mail-list-pane.slint:1906
 msgid "Nothing here"
 msgstr "Intet her"
 
-#: ui/views/mail-list-pane.slint:1900
+#: ui/views/mail-list-pane.slint:1908
 msgid "Try another folder or search term."
 msgstr "Prøv en anden mappe eller et andet søgeord."
 
-#: ui/views/mail-list-pane.slint:1900
+#: ui/views/mail-list-pane.slint:1908
 msgid "No mail on this device matches."
 msgstr "Ingen e-mail på denne enhed matcher."
 
-#: ui/views/mail-list-pane.slint:1960
+#: ui/views/mail-list-pane.slint:1968
 msgid "Open in new window"
 msgstr "Åbn i nyt vindue"
 
@@ -14247,7 +14255,7 @@ msgstr "Sender {}"
 msgid "Reminds you {}"
 msgstr "Påminde dig {}"
 
-#: ui/views/mail-reading-pane.slint:593 ui/views/mail-reading-pane.slint:2504
+#: ui/views/mail-reading-pane.slint:593 ui/views/mail-reading-pane.slint:2509
 msgid "Continue editing"
 msgstr "Fortsæt med at redigere"
 
@@ -14263,7 +14271,7 @@ msgstr "Dekryptér / verificér OpenPGP"
 msgid "Print message"
 msgstr "Udskriv besked"
 
-#: ui/views/mail-reading-pane.slint:603 ui/views/mail-reading-pane.slint:2577
+#: ui/views/mail-reading-pane.slint:603 ui/views/mail-reading-pane.slint:2582
 msgid "Open in browser"
 msgstr "Åbn i browser"
 
@@ -14355,7 +14363,7 @@ msgstr "Tilgængelige labels"
 msgid "Smart category"
 msgstr "Smart kategori"
 
-#: ui/views/mail-reading-pane.slint:1363 ui/views/mail-reading-pane.slint:2679
+#: ui/views/mail-reading-pane.slint:1363 ui/views/mail-reading-pane.slint:2684
 msgid "Edit label"
 msgstr "Redigér label"
 
@@ -14387,7 +14395,7 @@ msgstr "Luk søgning"
 msgid "Some images could not be loaded."
 msgstr "Nogle billeder kunne ikke indlæses."
 
-#: ui/views/mail-reading-pane.slint:1792 ui/views/mail-reading-pane.slint:2169
+#: ui/views/mail-reading-pane.slint:1792 ui/views/mail-reading-pane.slint:2172
 msgid "Retry images"
 msgstr "Prøv billeder igen"
 
@@ -14419,133 +14427,133 @@ msgstr "Billedet overskrider grænserne"
 msgid "Image unavailable"
 msgstr "Billedet er ikke tilgængeligt"
 
-#: ui/views/mail-reading-pane.slint:2047
+#: ui/views/mail-reading-pane.slint:2050
 msgid "Show rendered email"
 msgstr "Vis gengivet e-mail"
 
-#: ui/views/mail-reading-pane.slint:2073
+#: ui/views/mail-reading-pane.slint:2076
 msgid "Copy this HTML into your GitHub rendering issue."
 msgstr "Kopiér denne HTML ind i dit GitHub-gengivelsesissue."
 
-#: ui/views/mail-reading-pane.slint:2090 ui/views/mail-reading-pane.slint:2137
+#: ui/views/mail-reading-pane.slint:2093 ui/views/mail-reading-pane.slint:2140
 msgid "Show email"
 msgstr "Vis e-mail"
 
-#: ui/views/mail-reading-pane.slint:2107
+#: ui/views/mail-reading-pane.slint:2110
 msgid "Reading the message source…"
 msgstr "Læser beskedens kilde…"
 
-#: ui/views/mail-reading-pane.slint:2109
+#: ui/views/mail-reading-pane.slint:2112
 msgid "Only the start. Save it to see all of it."
 msgstr "Kun begyndelsen. Gem den for at se det hele."
 
-#: ui/views/mail-reading-pane.slint:2110
+#: ui/views/mail-reading-pane.slint:2113
 msgid "The message as it arrived"
 msgstr "Beskeden som den ankom"
 
-#: ui/views/mail-reading-pane.slint:2130
+#: ui/views/mail-reading-pane.slint:2133
 msgid "Save…"
 msgstr "Gem…"
 
 #. A picture in the message, opened or saved like an attachment.
-#: ui/views/mail-reading-pane.slint:2158
+#: ui/views/mail-reading-pane.slint:2161
 #, fuzzy
 #| msgid "Open message"
 msgid "Open image"
 msgstr "Åbn besked"
 
-#: ui/views/mail-reading-pane.slint:2159
+#: ui/views/mail-reading-pane.slint:2162
 #, fuzzy
 #| msgid "Remove image"
 msgid "Save image"
 msgstr "Fjern billede"
 
-#: ui/views/mail-reading-pane.slint:2160
+#: ui/views/mail-reading-pane.slint:2163
 msgid "Copy selected text"
 msgstr "Kopiér markeret tekst"
 
-#: ui/views/mail-reading-pane.slint:2161
+#: ui/views/mail-reading-pane.slint:2164
 msgid "Copy formatted selection"
 msgstr "Kopiér formateret markering"
 
-#: ui/views/mail-reading-pane.slint:2162
+#: ui/views/mail-reading-pane.slint:2165
 msgid "Copy all email text"
 msgstr "Kopiér al e-mailtekst"
 
-#: ui/views/mail-reading-pane.slint:2163
+#: ui/views/mail-reading-pane.slint:2166
 msgid "Select all email text"
 msgstr "Vælg al e-mailtekst"
 
 #. The user's prompts on the selected text (#241).
-#: ui/views/mail-reading-pane.slint:2165
+#: ui/views/mail-reading-pane.slint:2168
 msgid "Ask AI"
 msgstr "Spørg AI"
 
-#: ui/views/mail-reading-pane.slint:2166
+#: ui/views/mail-reading-pane.slint:2169
 msgid "Explain"
 msgstr "Forklar"
 
-#: ui/views/mail-reading-pane.slint:2218
+#: ui/views/mail-reading-pane.slint:2221
 msgid "Link: {}"
 msgstr "Link: {}"
 
-#: ui/views/mail-reading-pane.slint:2429
+#: ui/views/mail-reading-pane.slint:2434
 msgid "Heading: {}"
 msgstr "Overskrift: {}"
 
-#: ui/views/mail-reading-pane.slint:2513
+#: ui/views/mail-reading-pane.slint:2518
 msgid "Send now"
 msgstr "Send nu"
 
-#: ui/views/mail-reading-pane.slint:2520
+#: ui/views/mail-reading-pane.slint:2525
 msgid "Change time"
 msgstr "Ændr tid"
 
-#: ui/views/mail-reading-pane.slint:2528
+#: ui/views/mail-reading-pane.slint:2533
 msgid "Cancel send"
 msgstr "Annullér afsendelse"
 
-#: ui/views/mail-reading-pane.slint:2545
+#: ui/views/mail-reading-pane.slint:2550
 msgid "Cancel reminder"
 msgstr "Annullér påmindelse"
 
-#: ui/views/mail-reading-pane.slint:2569
+#: ui/views/mail-reading-pane.slint:2574
 msgid "This message is from a mailing list."
 msgstr "Denne besked er fra en postliste."
 
-#: ui/views/mail-reading-pane.slint:2643
+#: ui/views/mail-reading-pane.slint:2648
 msgid "No message selected"
 msgstr "Ingen besked valgt"
 
-#: ui/views/mail-reading-pane.slint:2644
+#: ui/views/mail-reading-pane.slint:2649
 msgid "Choose an email to read it here."
 msgstr "Vælg en e-mail for at læse den her."
 
-#: ui/views/mail-reading-pane.slint:2688 ui/views/mail-reading-pane.slint:2693
+#: ui/views/mail-reading-pane.slint:2693 ui/views/mail-reading-pane.slint:2698
 msgid "Label name"
 msgstr "Labelnavn"
 
-#: ui/views/mail-reading-pane.slint:2713
+#: ui/views/mail-reading-pane.slint:2718
 msgid "Pink"
 msgstr "Pink"
 
-#: ui/views/mail-reading-pane.slint:2715
+#: ui/views/mail-reading-pane.slint:2720
 msgid "Amber"
 msgstr "Rav"
 
-#: ui/views/mail-reading-pane.slint:2718
+#: ui/views/mail-reading-pane.slint:2723
 msgid "Slate"
 msgstr "Skifer"
 
-#: ui/views/mail-reading-pane.slint:2723
+#: ui/views/mail-reading-pane.slint:2728
 msgid "Use across all accounts (local only)"
 msgstr "Brug på tværs af alle konti (kun lokalt)"
 
-#: ui/views/mail-view.slint:464
+#: ui/views/mail-view.slint:467
 msgid "Message list width"
 msgstr "Beskedlistens bredde"
 
-#: ui/views/mail-view.slint:742
+#: ui/views/mail-view.slint:746
 msgid "Close folders"
 msgstr "Luk mapper"
 
@@ -14615,6 +14623,9 @@ msgstr "Lad stå tomt for at finde /.well-known/jmap ud fra dit e-maildomæne."
 #: ui/window-chrome.slint:202 ui/window-chrome.slint:239
 msgid "Restore"
 msgstr "Gendan"
+
+#~ msgid "Enter the date as YYYY-MM-DD and a time, such as {}."
+#~ msgstr "Indtast datoen som YYYY-MM-DD og et klokkeslæt, f.eks. {}."
 
 #~ msgid "English"
 #~ msgstr "Engelsk"
