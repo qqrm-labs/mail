@@ -6,3 +6,4 @@
 //! plumbing. The sync layer calls typed operations through [`client::EwsClient`].
 
 pub mod client;
+pub(crate) mod send;

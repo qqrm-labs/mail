@@ -572,19 +572,27 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
                 (joins, Some(send_tx), Some(restore_tx))
             }
             MailProtocol::Ews => {
+                let (send_tx, send_rx) = mpsc::channel(1);
                 let (restore_tx, restore_rx) = mpsc::channel(PRIORITY_FETCH_QUEUE_CAPACITY);
-                let joins = vec![crate::net::timeouts::spawn(crate::sync::exchange::run(
-                    ctx,
-                    config,
-                    crate::sync::exchange::Inputs {
-                        commands: rx,
-                        reads: body_rx,
-                        restores: restore_rx,
-                        settings: settings_rx,
-                    },
-                ))];
-                // Sending over EWS is not implemented yet.
-                (joins, None, Some(restore_tx))
+                let joins = vec![
+                    crate::net::timeouts::spawn(run_send_dispatcher(
+                        ctx.clone(),
+                        config.clone(),
+                        send_rx,
+                        tx.clone(),
+                    )),
+                    crate::net::timeouts::spawn(crate::sync::exchange::run(
+                        ctx,
+                        config,
+                        crate::sync::exchange::Inputs {
+                            commands: rx,
+                            reads: body_rx,
+                            restores: restore_rx,
+                            settings: settings_rx,
+                        },
+                    )),
+                ];
+                (joins, Some(send_tx), Some(restore_tx))
             }
             MailProtocol::Local => (
                 vec![tokio::spawn(crate::sync::local::run(

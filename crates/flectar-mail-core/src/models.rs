@@ -1258,9 +1258,9 @@ impl AccountConfig {
         match self.mail_protocol {
             MailProtocol::Imap | MailProtocol::Pop3 => !self.smtp_host.is_empty(),
             MailProtocol::Gmail | MailProtocol::Jmap => true,
-            // Sending over EWS is not implemented yet, so the account only
-            // receives mail.
-            MailProtocol::Ews => false,
+            // EWS submits through the same HTTPS endpoint, so there is no
+            // SMTP server to configure.
+            MailProtocol::Ews => true,
             MailProtocol::Local => false,
         }
     }

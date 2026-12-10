@@ -29,7 +29,6 @@ use ews::{
     BaseFolderId, BaseItemId, BaseShape, Folder, FolderShape, ItemShape, OperationResponse,
     RealItem, ResponseClass,
 };
-use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
