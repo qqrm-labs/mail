@@ -5,5 +5,6 @@
 //! (NTLM over HTTPS, cookies kept for the session) and the request/response
 //! plumbing. The sync layer calls typed operations through [`client::EwsClient`].
 
+pub(crate) mod calendar;
 pub mod client;
 pub(crate) mod send;

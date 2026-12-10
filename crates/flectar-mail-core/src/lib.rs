@@ -1420,6 +1420,11 @@ impl Core {
                 // connection, once older CalDAV passwords have moved to theirs.
                 if core.paths.calendar_db_file().exists() {
                     core.move_calendar_secrets().await;
+                    // Exchange accounts sync their calendars over EWS, whose
+                    // connection signs in with the account.
+                    if let Err(error) = core.ensure_exchange_calendar_connections().await {
+                        tracing::warn!(%error, "could not set up Exchange calendar connections");
+                    }
                     if let Ok(cal_accounts) = core
                         .calendar_db
                         .read(|conn| repo::caldav::accounts_with_enabled_connections(conn))
@@ -1428,6 +1433,8 @@ impl Core {
                         for account_id in cal_accounts {
                             core.spawn_cal_task(account_id).await;
                         }
+                        // The first sync at startup, not after the interval.
+                        core.nudge_cal(None).await;
                     }
                 }
                 // Only now: a check in the background syncs the calendars too.
@@ -1693,6 +1700,58 @@ impl Core {
                 tracing::warn!(account_id, %error, "could not restart the mail worker");
             }
         }
+    }
+
+    /// Exchange accounts sync their calendars over EWS. Its connection needs
+    /// no setup of its own: it signs in with the account, so it is made or
+    /// kept here for every Exchange account.
+    async fn ensure_exchange_calendar_connections(&self) -> Result<()> {
+        let configs = self
+            .db
+            .read(|conn| repo::accounts::list_configs(conn))
+            .await?;
+        for config in configs {
+            if config.mail_protocol == MailProtocol::Ews {
+                self.ensure_exchange_calendar_connection(&config).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn ensure_exchange_calendar_connection(&self, config: &AccountConfig) -> Result<()> {
+        let account_id = config.id;
+        let base_url = crate::exchange::client::ews_url(&config.incoming_host);
+        let username = config.username.clone();
+        self.calendar_db
+            .write(move |conn| {
+                let existing: Option<i64> = conn
+                    .query_row(
+                        "SELECT id FROM calendar_connections
+                         WHERE account_id = ?1 AND kind = 'ews'",
+                        [account_id],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                let connection = repo::caldav::ConnectionConfig {
+                    id: existing.unwrap_or_default(),
+                    account_id,
+                    kind: CalendarConnectionKind::Ews,
+                    base_url: base_url.clone(),
+                    username: username.clone(),
+                    principal_url: None,
+                    home_set_url: None,
+                    enabled: true,
+                    last_error: None,
+                };
+                match existing {
+                    Some(_) => repo::caldav::update_connection(conn, &connection)?,
+                    None => {
+                        repo::caldav::insert_connection(conn, &connection)?;
+                    }
+                }
+                Ok(())
+            })
+            .await
     }
 
     async fn spawn_cal_task(&self, account_id: i64) {
@@ -3182,7 +3241,18 @@ impl Core {
             .read(move |conn| repo::accounts::get_config(conn, id))
             .await?
             .ok_or_else(|| CoreError::NotFound("account".into()))?;
+        let exchange = (cfg.mail_protocol == MailProtocol::Ews).then(|| cfg.clone());
         self.spawn_actor(cfg).await;
+        if let Some(exchange) = exchange {
+            // An Exchange account's calendar needs no setup of its own: its
+            // connection signs in with the account.
+            if let Err(error) = self.ensure_exchange_calendar_connection(&exchange).await {
+                tracing::warn!(account_id = id, %error, "could not set up the Exchange calendar");
+            } else {
+                self.refresh_cal_task(id).await;
+                self.nudge_cal(Some(id)).await;
+            }
+        }
 
         self.db
             .read(move |conn| repo::accounts::get(conn, id))
@@ -14475,6 +14545,9 @@ impl AnswerRoute {
             Some(CalendarConnectionKind::Microsoft | CalendarConnectionKind::Google) => {
                 Self::Server
             }
+            // Exchange answers invitations itself, as the app cannot push
+            // them over EWS yet.
+            Some(CalendarConnectionKind::Ews) => Self::Server,
             Some(CalendarConnectionKind::Generic) => {
                 if !client_schedules
                     && scheduling.is_some_and(|scheduling| scheduling.answers_for(attendee))

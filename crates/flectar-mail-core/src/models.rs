@@ -4557,6 +4557,8 @@ pub enum CalendarConnectionKind {
     Generic,
     /// Outlook and Microsoft 365 over Microsoft Graph.
     Microsoft,
+    /// Exchange calendars over Exchange Web Services.
+    Ews,
 }
 
 impl CalendarConnectionKind {
@@ -4565,6 +4567,7 @@ impl CalendarConnectionKind {
             Self::Google => "google",
             Self::Generic => "generic",
             Self::Microsoft => "microsoft",
+            Self::Ews => "ews",
         }
     }
 
@@ -4573,6 +4576,7 @@ impl CalendarConnectionKind {
             "google" => Some(Self::Google),
             "generic" => Some(Self::Generic),
             "microsoft" => Some(Self::Microsoft),
+            "ews" => Some(Self::Ews),
             _ => None,
         }
     }

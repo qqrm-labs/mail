@@ -2259,8 +2259,6 @@ dependencies = [
 [[package]]
 name = "ews"
 version = "0.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b4e811b2a45e6150a69f752adeef691a356eb1e07f894fc795876b23c74d3de5"
 dependencies = [
  "ews_proc_macros",
  "quick-xml 0.41.0",
@@ -6439,6 +6437,7 @@ checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
 dependencies = [
  "encoding_rs",
  "memchr",
+ "serde",
 ]
 
 [[package]]
