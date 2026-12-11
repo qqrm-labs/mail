@@ -64,6 +64,21 @@ pub fn set_folder(
     Ok(())
 }
 
+/// The local folder an EWS folder stands for.
+pub fn folder_local_id(
+    conn: &Connection,
+    account_id: i64,
+    ews_id: &str,
+) -> Result<Option<i64>> {
+    conn.query_row(
+        "SELECT folder_id FROM ews_folders WHERE account_id = ?1 AND ews_id = ?2",
+        params![account_id, ews_id],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
 /// The EWS folder a local folder stands for.
 pub fn folder_id(conn: &Connection, account_id: i64, folder_id: i64) -> Result<Option<String>> {
     conn.query_row(
@@ -73,6 +88,38 @@ pub fn folder_id(conn: &Connection, account_id: i64, folder_id: i64) -> Result<O
     )
     .optional()
     .map_err(Into::into)
+}
+
+/// Every EWS folder of the account, with the local folder it stands for.
+pub fn list(conn: &Connection, account_id: i64) -> Result<Vec<(String, i64)>> {
+    let mut stmt =
+        conn.prepare("SELECT ews_id, folder_id FROM ews_folders WHERE account_id = ?1")?;
+    let rows = stmt
+        .query_map([account_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Lets go of the folders that sit under a folder the server no longer has,
+/// marking them gone like their parent. Returns how many were let go of.
+pub fn drop_folders_under_missing(conn: &Connection, account_id: i64) -> Result<usize> {
+    conn.execute(
+        "UPDATE folders SET missing_on_server = 1
+         WHERE id IN (SELECT child.folder_id FROM ews_folders child
+                      JOIN folders folder ON folder.id = child.folder_id
+                      JOIN folders parent ON parent.id = folder.parent_id
+                      WHERE child.account_id = ?1 AND parent.missing_on_server = 1)",
+        [account_id],
+    )?;
+    let dropped = conn.execute(
+        "DELETE FROM ews_folders
+         WHERE account_id = ?1 AND folder_id IN (
+             SELECT folder.id FROM folders folder
+             JOIN folders parent ON parent.id = folder.parent_id
+             WHERE parent.missing_on_server = 1)",
+        [account_id],
+    )?;
+    Ok(dropped)
 }
 
 /// The folder is gone from the server: its local copy is marked so.

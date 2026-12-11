@@ -34,6 +34,7 @@ pub(crate) async fn sync_connection(
         .call(SyncFolderHierarchy {
             folder_shape: FolderShape {
                 base_shape: BaseShape::Default,
+                additional_properties: None,
             },
             sync_folder_id: Some(BaseFolderId::DistinguishedFolderId {
                 id: "msgfolderroot".to_string(),

@@ -2810,6 +2810,7 @@ impl Core {
             .call(ews::get_folder::GetFolder {
                 folder_shape: ews::FolderShape {
                     base_shape: ews::BaseShape::IdOnly,
+                    additional_properties: None,
                 },
                 folder_ids: vec![ews::BaseFolderId::DistinguishedFolderId {
                     id: "inbox".to_string(),
