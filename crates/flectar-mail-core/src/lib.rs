@@ -6028,11 +6028,46 @@ impl Core {
                     })
                     .await?
             }
-            // Creating folders on an Exchange server is not implemented yet.
             MailProtocol::Ews => {
-                return Err(CoreError::Other(
-                    "creating folders in Exchange accounts is not supported yet".into(),
-                ));
+                let config = self.folder_account_config(account_id).await?;
+                let client = crate::exchange::folders::connect(self.credentials.clone(), &config)
+                    .await?;
+                let parent_local_id = parent.as_ref().map(|folder| folder.id);
+                let parent_ews_id = match parent_local_id {
+                    Some(id) => Some(
+                        self.db
+                            .read(move |conn| repo::ews::folder_id(conn, account_id, id))
+                            .await?
+                            .ok_or_else(|| CoreError::NotFound(format!("Exchange folder {id}")))?,
+                    ),
+                    None => None,
+                };
+                let ews_id = crate::exchange::folders::create(
+                    &client,
+                    parent_ews_id.as_deref(),
+                    &name,
+                )
+                .await?;
+                let path = parent
+                    .as_ref()
+                    .map(|parent| format!("{}/{name}", parent.path))
+                    .unwrap_or(name);
+                self.db
+                    .write(move |conn| {
+                        let folder_id = repo::folders::upsert_discovered(
+                            conn,
+                            account_id,
+                            &path,
+                            Some("/"),
+                            None,
+                            true,
+                            repo::folders::FolderPermissions::FULL,
+                        )?;
+                        repo::folders::set_parent(conn, folder_id, parent_local_id)?;
+                        repo::ews::set_folder(conn, account_id, &ews_id, folder_id)?;
+                        Ok(folder_id)
+                    })
+                    .await?
             }
             MailProtocol::Pop3 | MailProtocol::Local => {
                 self.db
@@ -6205,11 +6240,26 @@ impl Core {
                     })
                     .await?;
             }
-            // Renaming folders on an Exchange server is not implemented yet.
             MailProtocol::Ews => {
-                return Err(CoreError::Other(
-                    "renaming folders in Exchange accounts is not supported yet".into(),
-                ));
+                let config = self.folder_account_config(account_id).await?;
+                let client = crate::exchange::folders::connect(self.credentials.clone(), &config)
+                    .await?;
+                let ews_id = self
+                    .db
+                    .read(move |conn| repo::ews::folder_id(conn, account_id, folder_id))
+                    .await?
+                    .ok_or_else(|| CoreError::NotFound(format!("Exchange folder {folder_id}")))?;
+                crate::exchange::folders::rename(&client, &ews_id, &name).await?;
+                let new_name = parent_prefix
+                    .map(|parent| format!("{parent}{delimiter}{name}"))
+                    .unwrap_or(name);
+                self.db
+                    .write(move |conn| {
+                        repo::folders::rename_tree(
+                            conn, account_id, &old_name, &new_name, &delimiter,
+                        )
+                    })
+                    .await?;
             }
             MailProtocol::Pop3 | MailProtocol::Local => {
                 let new_name = parent_prefix
@@ -6315,11 +6365,23 @@ impl Core {
                 sync::delete_folder_tree(&self.sync_ctx(), account_id, folder.path, delimiter)
                     .await?;
             }
-            // Deleting folders on an Exchange server is not implemented yet.
             MailProtocol::Ews => {
-                return Err(CoreError::Other(
-                    "deleting folders in Exchange accounts is not supported yet".into(),
-                ));
+                let config = self.folder_account_config(account_id).await?;
+                let client = crate::exchange::folders::connect(self.credentials.clone(), &config)
+                    .await?;
+                for candidate in &tree {
+                    let candidate_id = candidate.id;
+                    let ews_id = self
+                        .db
+                        .read(move |conn| repo::ews::folder_id(conn, account_id, candidate_id))
+                        .await?;
+                    // A folder with no EWS id is already gone from the server.
+                    if let Some(ews_id) = ews_id {
+                        crate::exchange::folders::delete(&client, &ews_id).await?;
+                    }
+                }
+                sync::delete_folder_tree(&self.sync_ctx(), account_id, folder.path, delimiter)
+                    .await?;
             }
             // The folders and their mail exist only here.
             MailProtocol::Pop3 | MailProtocol::Local => {

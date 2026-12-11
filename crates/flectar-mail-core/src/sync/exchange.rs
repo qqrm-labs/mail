@@ -336,10 +336,7 @@ fn upsert_folders(
                     {
                         Some(Some(parent))
                     } else {
-                        match repo::ews::folder_local_id(conn, account_id, parent)? {
-                            Some(folder) => Some(Some(folder)),
-                            None => None,
-                        }
+                        repo::ews::folder_local_id(conn, account_id, parent)?.map(Some)
                     }
                 }
             };
@@ -440,7 +437,6 @@ async fn sync_folder_items(
     let Some(ews_id) = ctx
         .db
         .read({
-            let account_id = account_id;
             let folder_id = folder.id;
             move |conn| repo::ews::folder_id(conn, account_id, folder_id)
         })
@@ -451,7 +447,6 @@ async fn sync_folder_items(
     let mut state: Option<String> = ctx
         .db
         .read({
-            let account_id = account_id;
             let folder_id = folder.id;
             move |conn| repo::ews::folder_state(conn, account_id, folder_id)
         })
@@ -486,7 +481,6 @@ async fn sync_folder_items(
                     let item_id = item_id.id;
                     ctx.db
                         .write({
-                            let account_id = account_id;
                             let folder_id = folder.id;
                             move |conn| {
                                 repo::ews::set_item_read(
@@ -500,7 +494,6 @@ async fn sync_folder_items(
                     let item_id = item_id.id;
                     ctx.db
                         .write({
-                            let account_id = account_id;
                             let folder_id = folder.id;
                             move |conn| {
                                 repo::ews::delete_item(conn, account_id, folder_id, &item_id)

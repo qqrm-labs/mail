@@ -8,4 +8,5 @@
 pub(crate) mod actions;
 pub(crate) mod calendar;
 pub mod client;
+pub(crate) mod folders;
 pub(crate) mod send;
