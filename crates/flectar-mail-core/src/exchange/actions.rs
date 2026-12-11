@@ -244,7 +244,7 @@ async fn ensure_change_key(
             continue;
         };
         for fetched in message.items.inner {
-            if let Some(id) = fetched.inner_message().item_id.as_ref()
+            if let Some(id) = fetched.inner_message().and_then(|message| message.item_id.as_ref())
                 && let Some(change_key) = id.change_key.clone()
             {
                 let account_id = config.id;

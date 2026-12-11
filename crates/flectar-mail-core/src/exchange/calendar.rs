@@ -297,6 +297,45 @@ fn date_of(ms: i64) -> String {
         .unwrap_or_default()
 }
 
+/// Answers a meeting request on the Exchange server: accepts, tentatively
+/// accepts or declines it, and lets Exchange tell the organizer. `reference`
+/// is the EWS id of the item the response refers to.
+pub(crate) async fn answer(
+    client: &EwsClient,
+    reference: &str,
+    partstat: &str,
+    _comment: Option<&str>,
+) -> Result<()> {
+    let reference_item_id = ews::ReferenceItemId {
+        id: reference.to_owned(),
+        change_key: None,
+    };
+    let item = match partstat {
+        "ACCEPTED" => RealItem::AcceptItem {
+            reference_item_id,
+        },
+        "TENTATIVE" => RealItem::TentativeItem {
+            reference_item_id,
+        },
+        "DECLINED" => RealItem::DeclineItem {
+            reference_item_id,
+        },
+        other => {
+            return Err(crate::error::CoreError::Other(format!(
+                "invalid RSVP response {other:?}"
+            )));
+        }
+    };
+    client
+        .call(ews::create_item::CreateItem {
+            message_disposition: Some(ews::MessageDisposition::SendAndSaveCopy),
+            saved_item_folder_id: None,
+            items: vec![item],
+        })
+        .await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

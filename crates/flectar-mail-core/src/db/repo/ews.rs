@@ -90,6 +90,17 @@ pub fn folder_id(conn: &Connection, account_id: i64, folder_id: i64) -> Result<O
     .map_err(Into::into)
 }
 
+/// The EWS item a local message came from, when it came from Exchange.
+pub fn item_for_message(conn: &Connection, message_id: i64) -> Result<Option<String>> {
+    conn.query_row(
+        "SELECT item_id FROM ews_items WHERE message_id = ?1 LIMIT 1",
+        [message_id],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
 /// Every EWS folder of the account, with the local folder it stands for.
 pub fn list(conn: &Connection, account_id: i64) -> Result<Vec<(String, i64)>> {
     let mut stmt =
