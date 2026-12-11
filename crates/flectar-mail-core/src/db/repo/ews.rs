@@ -89,20 +89,55 @@ pub fn drop_folder(conn: &Connection, account_id: i64, ews_id: &str) -> Result<(
     Ok(())
 }
 
+/// The EWS item a local message came from, with its change key, preferring
+/// the copy in `folder_id` when one is given.
+pub fn item_id(
+    conn: &Connection,
+    message_id: i64,
+    folder_id: Option<i64>,
+) -> Result<Option<(String, Option<String>)>> {
+    conn.query_row(
+        "SELECT item_id, change_key FROM ews_items WHERE message_id = ?1
+         ORDER BY (folder_id = ?2) DESC, folder_id
+         LIMIT 1",
+        params![message_id, folder_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
 /// Remembers which message an EWS item became.
 pub fn record_item(
     conn: &Connection,
     account_id: i64,
     folder_id: i64,
     item_id: &str,
+    change_key: Option<&str>,
     message_id: Option<i64>,
 ) -> Result<()> {
     conn.execute(
-        "INSERT INTO ews_items (account_id, folder_id, item_id, message_id)
-         VALUES (?1, ?2, ?3, ?4)
+        "INSERT INTO ews_items (account_id, folder_id, item_id, change_key, message_id)
+         VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT(account_id, folder_id, item_id)
-         DO UPDATE SET message_id = excluded.message_id",
-        params![account_id, folder_id, item_id, message_id],
+         DO UPDATE SET message_id = excluded.message_id,
+                       change_key = excluded.change_key",
+        params![account_id, folder_id, item_id, change_key, message_id],
+    )?;
+    Ok(())
+}
+
+/// Keeps the change key an item had when it was last fetched.
+pub fn set_change_key(
+    conn: &Connection,
+    account_id: i64,
+    item_id: &str,
+    change_key: &str,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE ews_items SET change_key = ?3
+         WHERE account_id = ?1 AND item_id = ?2",
+        params![account_id, item_id, change_key],
     )?;
     Ok(())
 }
@@ -144,8 +179,28 @@ pub fn delete_item(
         "DELETE FROM ews_items WHERE account_id = ?1 AND folder_id = ?2 AND item_id = ?3",
         params![account_id, folder_id, item_id],
     )?;
-    if let Some(Some(message_id)) = message_id {
-        super::messages::delete(conn, message_id)?;
+    let Some(Some(message_id)) = message_id else {
+        return Ok(());
+    };
+    // A server-side move deletes the item in one folder and creates it in
+    // another. The message stays when another folder's item still stands for
+    // it, or when the local row already moved elsewhere (the user moved it in
+    // this app, which queued the server's side).
+    let still_mapped: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM ews_items WHERE message_id = ?1)",
+        [message_id],
+        |row| row.get(0),
+    )?;
+    let local_folder: Option<Option<i64>> = conn
+        .query_row(
+            "SELECT folder_id FROM messages WHERE id = ?1",
+            [message_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if still_mapped || local_folder.flatten() != Some(folder_id) {
+        return Ok(());
     }
+    super::messages::delete(conn, message_id)?;
     Ok(())
 }

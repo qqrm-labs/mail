@@ -94,7 +94,12 @@ pub(crate) async fn run(ctx: SyncCtx, mut config: AccountConfig, mut inputs: Inp
                     next_sync = Some(Instant::now());
                 }
                 // The mail's bodies are stored with each message.
-                Some(SyncCmd::RunActions | SyncCmd::FetchBody { .. }) => {}
+                Some(SyncCmd::FetchBody { .. }) => {}
+                Some(SyncCmd::RunActions) => {
+                    if let Err(error) = run_actions(&ctx, &config).await {
+                        tracing::warn!(account_id, %error, "Exchange actions failed");
+                    }
+                }
             },
             read = inputs.reads.recv() => match read {
                 None => return,
@@ -137,12 +142,26 @@ fn finish(
     }
 }
 
+/// Signs in and runs the account's due actions.
+async fn run_actions(ctx: &SyncCtx, config: &AccountConfig) -> Result<()> {
+    let password =
+        credentials::load_async(ctx.credentials.clone(), config.id, Slot::Password).await?;
+    let client = EwsClient::connect(&ews_url(&config.incoming_host), &config.username, &password)
+        .await?;
+    crate::exchange::actions::run_due_actions(ctx, config, &client).await
+}
+
 /// One sync of the account: sign in, folder hierarchy, then folders' mail.
 async fn sync(ctx: &SyncCtx, config: &AccountConfig) -> Result<()> {
     let password = credentials::load_async(ctx.credentials.clone(), config.id, Slot::Password)
         .await?;
     let client = EwsClient::connect(&ews_url(&config.incoming_host), &config.username, &password)
         .await?;
+    // Queued actions first, so their server-side changes are what the pull
+    // below sees.
+    if let Err(error) = crate::exchange::actions::run_due_actions(ctx, config, &client).await {
+        tracing::warn!(account_id = config.id, %error, "Exchange actions failed");
+    }
     sync_folder_hierarchy(ctx, config, &client).await?;
     let folders = ctx
         .db
@@ -362,7 +381,16 @@ async fn sync_folder_items(
             let Some(item_id) = message.item_id else {
                 continue;
             };
-            if fetch_message(ctx, config, client, folder, &item_id.id).await? {
+            if fetch_message(
+                ctx,
+                config,
+                client,
+                folder,
+                &item_id.id,
+                item_id.change_key.as_deref(),
+            )
+            .await?
+            {
                 stored += 1;
             }
         }
@@ -392,6 +420,7 @@ async fn fetch_message(
     client: &EwsClient,
     folder: &repo::folders::Folder,
     item_id: &str,
+    change_key: Option<&str>,
 ) -> Result<bool> {
     let response = client
         .call_raw(GetItem {
@@ -432,6 +461,7 @@ async fn fetch_message(
             config,
             folder,
             item_id,
+            change_key,
             raw,
             DeliveryFields {
                 received_ms,
@@ -462,6 +492,7 @@ async fn store(
     config: &AccountConfig,
     folder: &repo::folders::Folder,
     item_id: &str,
+    change_key: Option<&str>,
     raw: Vec<u8>,
     fields: DeliveryFields,
 ) -> Result<bool> {
@@ -478,6 +509,7 @@ async fn store(
     let folder_id = folder.id;
     let folder_role = folder.role.clone();
     let item_id = item_id.to_owned();
+    let change_key = change_key.map(str::to_owned);
     let committed = ctx
         .db
         .write_durable(move |tx| {
@@ -485,7 +517,14 @@ async fn store(
             if let Some(message_id) = parsed.headers.message_id.as_deref()
                 && let Some(existing) = repo::messages::by_message_id(tx, account_id, message_id)?
             {
-                repo::ews::record_item(tx, account_id, folder_id, &item_id, Some(existing.id))?;
+                repo::ews::record_item(
+                    tx,
+                    account_id,
+                    folder_id,
+                    &item_id,
+                    change_key.as_deref(),
+                    Some(existing.id),
+                )?;
                 return Ok(None);
             }
             let mut importer = Importer::new(tx, account_id)?;
@@ -531,7 +570,14 @@ async fn store(
                     thread_ids.push(thread_id);
                 }
             }
-            repo::ews::record_item(tx, account_id, folder_id, &item_id, Some(message_id))?;
+            repo::ews::record_item(
+                tx,
+                account_id,
+                folder_id,
+                &item_id,
+                change_key.as_deref(),
+                Some(message_id),
+            )?;
             Ok(Some((message_id, thread_ids, fresh)))
         })
         .await;

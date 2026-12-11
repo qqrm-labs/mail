@@ -211,15 +211,26 @@ impl EwsClient {
                 <Op as Operation>::NAME
             )));
         }
-        if !status.is_success() {
-            return Err(CoreError::Ews(format!(
-                "EWS {}: HTTP {status}",
-                <Op as Operation>::NAME
-            )));
-        }
         let bytes = response.bytes().await.map_err(|error| {
             CoreError::Network(format!("EWS {}: {error}", <Op as Operation>::NAME))
         })?;
+        if !status.is_success() {
+            // Exchange reports a request it cannot take as a SOAP fault,
+            // often with an HTTP error status.
+            let fault = Envelope::<Op::Response>::from_xml_document(&bytes)
+                .err()
+                .map(|error| error.to_string())
+                .unwrap_or_default();
+            return Err(CoreError::Ews(format!(
+                "EWS {}: HTTP {status}{}",
+                <Op as Operation>::NAME,
+                if fault.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {fault}")
+                }
+            )));
+        }
         if bytes.len() > MAX_RESPONSE_BYTES {
             return Err(CoreError::ResponseTooLarge {
                 context: "EWS response",

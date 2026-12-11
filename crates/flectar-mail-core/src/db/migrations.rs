@@ -111,6 +111,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/086_html_bodies_read_again.sql")),
     Migration::TableRebuild(include_str!("migrations/087_ews_accounts.sql")),
     Migration::Plain(include_str!("migrations/088_ews_sync_state.sql")),
+    Migration::Plain(include_str!("migrations/089_ews_change_keys.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
