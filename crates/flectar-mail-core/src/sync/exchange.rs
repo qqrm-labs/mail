@@ -759,6 +759,7 @@ fn new_original_path(ctx: &SyncCtx, account_id: i64) -> std::path::PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::testutil;
 
     #[test]
     fn well_known_folder_names_have_roles() {
@@ -767,5 +768,94 @@ mod tests {
         assert_eq!(role_for_name("Deleted Items"), Some(roles::TRASH));
         assert_eq!(role_for_name("Junk Email"), Some(roles::SPAM));
         assert_eq!(role_for_name("AI"), None);
+    }
+
+    fn ews_folder(name: &str, class: Option<&str>) -> Folder {
+        Folder::Folder {
+            folder_id: Some(ews::FolderId {
+                id: "id".into(),
+                change_key: None,
+            }),
+            parent_folder_id: None,
+            folder_class: class.map(str::to_owned),
+            display_name: Some(name.into()),
+            total_count: None,
+            child_folder_count: None,
+            extended_property: None,
+            unread_count: None,
+        }
+    }
+
+    #[test]
+    fn only_mail_folders_become_entries() {
+        assert!(folder_entry(&ews_folder("Inbox", Some("IPF.Note"))).is_some());
+        assert!(folder_entry(&ews_folder("Journal", Some("IPF.Journal"))).is_none());
+        assert!(folder_entry(&ews_folder("Yammer Root", Some("IPF"))).is_none());
+        assert!(
+            folder_entry(&ews_folder(
+                "Conversation History",
+                Some("IPF.Note.Microsoft.Conversation")
+            ))
+            .is_none()
+        );
+        // A server that leaves the class out keeps its folder.
+        assert!(folder_entry(&ews_folder("Mystery", None)).is_some());
+    }
+
+    fn entry(ews_id: &str, name: &str, parent: Option<&str>) -> FolderEntry {
+        FolderEntry {
+            ews_id: ews_id.to_owned(),
+            name: name.to_owned(),
+            parent: parent.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn a_folder_that_gains_a_parent_keeps_its_row() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        // The first sync stored the folder flat, before parents were read.
+        let flat = repo::folders::upsert_discovered(
+            &conn,
+            1,
+            "2026",
+            Some("/"),
+            None,
+            true,
+            repo::folders::FolderPermissions::FULL,
+        )
+        .unwrap();
+        repo::ews::set_folder(&conn, 1, "A1", flat).unwrap();
+
+        upsert_folders(
+            &conn,
+            1,
+            vec![entry("A2", "Archive", None), entry("A1", "2026", Some("A2"))],
+        )
+        .unwrap();
+
+        let archive = repo::folders::list(&conn, Some(1))
+            .unwrap()
+            .into_iter()
+            .find(|folder| folder.path == "Archive")
+            .unwrap();
+        let moved = repo::folders::get(&conn, flat).unwrap().unwrap();
+        assert_eq!(moved.path, "Archive/2026");
+        assert_eq!(moved.parent_id, Some(archive.id));
+        assert_eq!(repo::ews::folder_local_id(&conn, 1, "A1").unwrap(), Some(flat));
+        assert!(!repo::folders::path_exists(&conn, 1, "2026").unwrap());
+    }
+
+    #[test]
+    fn a_folder_whose_parent_is_unknown_is_left_out() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        upsert_folders(&conn, 1, vec![entry("B1", "Orphan", Some("gone"))]).unwrap();
+        assert!(
+            !repo::folders::list(&conn, Some(1))
+                .unwrap()
+                .iter()
+                .any(|folder| folder.path == "Orphan")
+        );
     }
 }
