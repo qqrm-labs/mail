@@ -437,11 +437,11 @@ mod tests {
     fn settings_links_name_the_registration() {
         assert_eq!(
             settings_link(INSTALLED.name),
-            "ms-settings:defaultapps?registeredAppUser=Flectar%20Mail"
+            "ms-settings:defaultapps?registeredAppUser=Better%20Mail"
         );
         assert_eq!(
             settings_link(PORTABLE.name),
-            "ms-settings:defaultapps?registeredAppUser=Flectar%20Mail%20(Portable)"
+            "ms-settings:defaultapps?registeredAppUser=Better%20Mail%20(Portable)"
         );
     }
 }
