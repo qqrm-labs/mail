@@ -5143,6 +5143,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let sender_avatar_state = Rc::clone(&state);
     let sender_avatar_runtime = runtime.clone();
     let sender_avatar_app = app.as_weak();
+    // The retry deadline a timer is already waiting for, so repeated drains do
+    // not stack timers.
+    let sender_avatar_retry = Rc::new(RefCell::new(None::<Instant>));
+    let retry_for_drain = Rc::clone(&sender_avatar_retry);
     app.on_drain_sender_avatar_updates(move || {
         // An accepted answer refreshes the rows even when it brought no photo:
         // the refresh starts the next address, so a run of photo-less senders
@@ -5167,6 +5171,33 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         if accepted {
             refresh_rows_only(&app, &sender_avatar_state, &sender_avatar_runtime);
         }
+        // A failed load waits for its backoff; wake up when it is over rather
+        // than only at the next unrelated refresh.
+        let next = sender_avatar_state.borrow().sender_avatars.next_retry();
+        {
+            let mut scheduled = retry_for_drain.borrow_mut();
+            if *scheduled == next {
+                return;
+            }
+            *scheduled = next;
+        }
+        let Some(retry_at) = next else {
+            return;
+        };
+        let delay = retry_at
+            .saturating_duration_since(Instant::now())
+            .saturating_add(Duration::from_millis(100));
+        let retry_app = sender_avatar_app.clone();
+        let retry_state = Rc::downgrade(&sender_avatar_state);
+        let retry_runtime = sender_avatar_runtime.clone();
+        let retry_scheduled = Rc::clone(&retry_for_drain);
+        Timer::single_shot(delay, move || {
+            *retry_scheduled.borrow_mut() = None;
+            let (Some(app), Some(state)) = (retry_app.upgrade(), retry_state.upgrade()) else {
+                return;
+            };
+            refresh_rows_only(&app, &state, &retry_runtime);
+        });
     });
 
     // OAuth profile photos are first-party account identity, so they are kept

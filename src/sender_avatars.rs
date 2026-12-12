@@ -9,6 +9,7 @@
 
 use crate::{ProfileAvatarImages, UiSender, avatar_tone, favicon, mail::CoreMailSource};
 use std::{
+    cell::RefCell,
     collections::{HashMap, HashSet, VecDeque},
     time::Instant,
 };
@@ -35,8 +36,9 @@ pub(crate) struct SenderAvatarUpdate {
 #[derive(Default)]
 pub(crate) struct SenderAvatars {
     images: HashMap<String, ProfileAvatarImages>,
-    /// The order photos were kept in, so the oldest can give way.
-    order: VecDeque<String>,
+    /// The order photos were last used in, so the least recently shown can
+    /// give way.
+    order: RefCell<VecDeque<String>>,
     pending: HashSet<String>,
     missing: HashSet<String>,
     /// When a failed address may be asked again, with its attempt count.
@@ -55,9 +57,22 @@ impl SenderAvatars {
         }
     }
 
-    /// The sender photo loaded for `address`, if any.
+    /// The sender photo loaded for `address`, if any. Showing it keeps it
+    /// from being the next to give way.
     pub(crate) fn images_for(&self, address: &str) -> Option<&ProfileAvatarImages> {
-        self.images.get(&avatar_tone::address_key(address))
+        let key = avatar_tone::address_key(address);
+        let images = self.images.get(&key)?;
+        let mut order = self.order.borrow_mut();
+        if let Some(position) = order.iter().position(|entry| entry == &key) {
+            order.remove(position);
+        }
+        order.push_back(key);
+        Some(images)
+    }
+
+    /// When the earliest failed load may be tried again.
+    pub(crate) fn next_retry(&self) -> Option<Instant> {
+        self.retry.values().map(|(_, retry_at)| *retry_at).min()
     }
 
     /// Forget every loaded photo: the address book changed. Returns whether
@@ -71,7 +86,7 @@ impl SenderAvatars {
 
     fn clear(&mut self) {
         self.images.clear();
-        self.order.clear();
+        self.order.borrow_mut().clear();
         self.pending.clear();
         self.missing.clear();
         self.retry.clear();
@@ -98,10 +113,11 @@ impl SenderAvatars {
             Some(images) => {
                 self.missing.remove(&update.email);
                 if self.images.insert(update.email.clone(), images).is_none() {
-                    self.order.push_back(update.email.clone());
+                    self.order.borrow_mut().push_back(update.email);
                 }
-                while self.order.len() > MAX_CACHED {
-                    if let Some(oldest) = self.order.pop_front() {
+                let mut order = self.order.borrow_mut();
+                while order.len() > MAX_CACHED {
+                    if let Some(oldest) = order.pop_front() {
                         self.images.remove(&oldest);
                     }
                 }
@@ -248,6 +264,22 @@ mod tests {
         // address: a `false` would leave the queue stalled.
         assert!(avatars.apply(none));
         assert!(avatars.apply(update("b@example.com", (20, 30), 0)));
+    }
+
+    #[test]
+    fn the_photo_shown_last_gives_way_last() {
+        let mut avatars = SenderAvatars {
+            pixel_sides: (20, 30),
+            ..Default::default()
+        };
+        for index in 0..MAX_CACHED {
+            assert!(avatars.apply(update(&format!("{index}@example.com"), (20, 30), 0)));
+        }
+        // Showing the first again makes the second the next to go.
+        assert!(avatars.images_for("0@example.com").is_some());
+        assert!(avatars.apply(update("extra@example.com", (20, 30), 0)));
+        assert!(avatars.images_for("0@example.com").is_some());
+        assert!(avatars.images_for("1@example.com").is_none());
     }
 
     #[test]

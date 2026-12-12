@@ -8779,13 +8779,6 @@ impl Core {
     /// reused whichever account reaches them. Errors are not cached: a
     /// server that cannot answer is asked again later.
     async fn server_sender_photo(&self, account_id: i64, email: String) -> Result<Option<Vec<u8>>> {
-        let config = match self.folder_account_config(account_id).await {
-            Ok(config) => config,
-            Err(_) => return Ok(None),
-        };
-        if config.mail_protocol != MailProtocol::Ews {
-            return Ok(None);
-        }
         let now = chrono::Utc::now().timestamp_millis();
         let address = email.trim().to_owned();
         let cached = {
@@ -8803,6 +8796,13 @@ impl Core {
             if now.saturating_sub(cached.fetched_at) < ttl {
                 return Ok(cached.bytes);
             }
+        }
+        let config = match self.folder_account_config(account_id).await {
+            Ok(config) => config,
+            Err(_) => return Ok(None),
+        };
+        if config.mail_protocol != MailProtocol::Ews {
+            return Ok(None);
         }
         let client = crate::exchange::folders::connect(self.credentials.clone(), &config).await?;
         let photo = crate::exchange::photos::user_photo(&client, &address).await?;
