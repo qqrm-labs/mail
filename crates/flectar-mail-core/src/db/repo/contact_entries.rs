@@ -563,6 +563,10 @@ pub fn photo_for_email(conn: &Connection, email: &str) -> Result<Option<Vec<u8>>
              JOIN contact_entries e ON e.id = v.contact_id
              WHERE v.kind = 'EMAIL' AND v.value = ?1 COLLATE NOCASE
                AND e.photo_hash IS NOT NULL
+               AND NOT EXISTS(
+                   SELECT 1 FROM carddav_objects o
+                   WHERE o.entry_id = e.id AND o.deleted = 1
+               )
              ORDER BY e.id LIMIT 1",
             [email],
             |row| row.get::<_, String>(0),
@@ -1279,7 +1283,7 @@ mod tests {
     #[test]
     fn a_photo_is_found_by_any_address_of_its_contact() {
         let (conn, book) = setup();
-        import(
+        let saved = import(
             &conn,
             book,
             "a",
@@ -1297,6 +1301,9 @@ mod tests {
             photo_for_email(&conn, "stranger@example.test").unwrap(),
             None
         );
+        // A contact deleted here, still waiting for its upload, gives no photo.
+        delete(&conn, saved.id, saved.details.revision).unwrap();
+        assert_eq!(photo_for_email(&conn, "other@example.test").unwrap(), None);
     }
 
     #[test]

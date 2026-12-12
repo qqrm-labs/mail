@@ -540,8 +540,8 @@ fn render(windows: &Windows, reader: &WindowReader) {
         .window
         .set_trash_view(crate::mail_view_model::is_trash_scope(reader.scope));
     // A window of its own may show a conversation the main window does not,
-    // so its senders load here too.
-    {
+    // so its senders load here too, under the same avatars setting.
+    if app.get_show_avatars() {
         let pixel_sides = (
             crate::favicon::physical_pixel_side(
                 crate::SENDER_AVATAR_SMALL_SIDE,

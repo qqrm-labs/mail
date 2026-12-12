@@ -5144,7 +5144,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let sender_avatar_runtime = runtime.clone();
     let sender_avatar_app = app.as_weak();
     app.on_drain_sender_avatar_updates(move || {
-        let mut changed = false;
+        // An accepted answer refreshes the rows even when it brought no photo:
+        // the refresh starts the next address, so a run of photo-less senders
+        // cannot stall the queue.
+        let mut accepted = false;
         loop {
             let update = match sender_avatar_rx.borrow_mut().try_recv() {
                 Ok(update) => update,
@@ -5155,13 +5158,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 .sender_avatars
                 .apply(update)
             {
-                changed = true;
+                accepted = true;
             }
         }
         let Some(app) = sender_avatar_app.upgrade() else {
             return;
         };
-        if changed {
+        if accepted {
             refresh_rows_only(&app, &sender_avatar_state, &sender_avatar_runtime);
         }
     });

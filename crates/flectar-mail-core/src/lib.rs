@@ -8774,6 +8774,10 @@ impl Core {
     /// A photo the mail server has for `email`, from the cache while it is
     /// fresh and otherwise fetched again. Servers without user photos, such
     /// as IMAP, answer `None` without a request.
+    ///
+    /// An address names one person across accounts, so a cached photo is
+    /// reused whichever account reaches them. Errors are not cached: a
+    /// server that cannot answer is asked again later.
     async fn server_sender_photo(&self, account_id: i64, email: String) -> Result<Option<Vec<u8>>> {
         let config = match self.folder_account_config(account_id).await {
             Ok(config) => config,
@@ -8790,9 +8794,7 @@ impl Core {
                 .read(move |conn| repo::sender_photos::get(conn, &address))
                 .await?
         };
-        if let Some(cached) = cached
-            && cached.account_id == account_id
-        {
+        if let Some(cached) = cached {
             let ttl = if cached.bytes.is_some() {
                 SENDER_PHOTO_TTL_MS
             } else {
@@ -8803,14 +8805,7 @@ impl Core {
             }
         }
         let client = crate::exchange::folders::connect(self.credentials.clone(), &config).await?;
-        // A server that cannot answer for one address is remembered as
-        // having no photo, rather than asked on every refresh. A connection
-        // or sign-in failure stays an error.
-        let photo = match crate::exchange::photos::user_photo(&client, &address).await {
-            Ok(photo) => photo,
-            Err(CoreError::Ews(_)) => None,
-            Err(error) => return Err(error),
-        };
+        let photo = crate::exchange::photos::user_photo(&client, &address).await?;
         {
             let stored = photo.clone();
             let address = address.clone();

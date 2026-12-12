@@ -52,13 +52,14 @@ pub(crate) fn resolved_tone(tones: &HashMap<String, i32>, address: &str) -> i32 
 }
 
 /// The hue of every participant of one conversation, kept at least
-/// [`MIN_TONE_SEPARATION`] apart.
+/// [`MIN_TONE_SEPARATION`] apart while the wheel has room for them.
 ///
 /// Addresses are visited in sorted order, so the result depends only on who
 /// takes part, not on the order the messages arrived in. A participant whose
 /// own hue would sit too close to one already assigned moves forward to the
-/// first free hue; a conversation with more participants than the wheel has
-/// room for falls back to the plain [`avatar_tone`].
+/// first free hue. When that packing leaves two hues too close but the wheel
+/// could hold everyone (up to fifteen people), the hues are spread evenly
+/// instead. Past that, separation is best effort.
 pub(crate) fn conversation_tones<'a>(
     addresses: impl IntoIterator<Item = &'a str>,
 ) -> HashMap<String, i32> {
@@ -66,11 +67,20 @@ pub(crate) fn conversation_tones<'a>(
         .into_iter()
         .map(address_key)
         .filter(|address| !address.is_empty())
-        .collect::<BTreeSet<_>>();
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    let assigned = assign_tones(&addresses);
+    addresses.into_iter().zip(assigned).collect()
+}
+
+/// How many hues fit on the wheel at [`MIN_TONE_SEPARATION`].
+pub(crate) const MAX_SEPARATED_TONES: usize = (360 / MIN_TONE_SEPARATION) as usize;
+
+fn assign_tones(addresses: &[String]) -> Vec<i32> {
     let mut assigned = Vec::with_capacity(addresses.len());
-    let mut tones = HashMap::with_capacity(addresses.len());
     for address in addresses {
-        let base = avatar_tone(&address);
+        let base = avatar_tone(address);
         let mut hue = base;
         for offset in 0..360 {
             let candidate = (base + offset).rem_euclid(360);
@@ -83,9 +93,23 @@ pub(crate) fn conversation_tones<'a>(
             }
         }
         assigned.push(hue);
-        tones.insert(address, hue);
     }
-    tones
+    let separated = || {
+        assigned.iter().enumerate().all(|(index, a)| {
+            assigned[index + 1..]
+                .iter()
+                .all(|b| tone_distance(*a, *b) >= MIN_TONE_SEPARATION)
+        })
+    };
+    if addresses.len() <= MAX_SEPARATED_TONES && !separated() {
+        // Even slots around the wheel, anchored on the first address's hue.
+        let anchor = avatar_tone(&addresses[0]);
+        let count = i32::try_from(addresses.len()).unwrap_or(i32::MAX);
+        assigned = (0..count)
+            .map(|index| (anchor + index * 360 / count).rem_euclid(360))
+            .collect();
+    }
+    assigned
 }
 
 #[cfg(test)]
@@ -113,18 +137,20 @@ mod tests {
 
     #[test]
     fn a_conversation_stays_distinguishable() {
-        let addresses = (0..10)
-            .map(|index| format!("person{index}@example.com"))
-            .collect::<Vec<_>>();
-        let tones = conversation_tones(addresses.iter().map(String::as_str));
-        let assigned = tones.values().copied().collect::<Vec<_>>();
-        assert_eq!(assigned.len(), addresses.len());
-        for (index, a) in assigned.iter().enumerate() {
-            for b in &assigned[index + 1..] {
-                assert!(
-                    tone_distance(*a, *b) >= MIN_TONE_SEPARATION,
-                    "{a} and {b} are too close"
-                );
+        for count in [10, 12, 14, 15] {
+            let addresses = (0..count)
+                .map(|index| format!("person{index}@example.com"))
+                .collect::<Vec<_>>();
+            let tones = conversation_tones(addresses.iter().map(String::as_str));
+            let assigned = tones.values().copied().collect::<Vec<_>>();
+            assert_eq!(assigned.len(), addresses.len());
+            for (index, a) in assigned.iter().enumerate() {
+                for b in &assigned[index + 1..] {
+                    assert!(
+                        tone_distance(*a, *b) >= MIN_TONE_SEPARATION,
+                        "{count} people: {a} and {b} are too close"
+                    );
+                }
             }
         }
     }

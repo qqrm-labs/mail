@@ -635,7 +635,8 @@ theme, select a built-in color palette or create a custom one, and show or hide
 sender avatars. A sender's avatar is the photo saved for that address in your
 contacts, then the sender's brand icon when it stands for one sender, and
 otherwise initials on a color derived from the address. People writing in one
-conversation always get colors far enough apart to tell them apart.
+conversation get colors far enough apart to tell them apart, up to fifteen
+people.
 You can also give the app icon a different color: on the
 taskbar or Dock, in the system tray, in the Linux app launcher, and on Android
 and iOS home screens. On Windows, Better Mail's Start menu shortcut, taskbar

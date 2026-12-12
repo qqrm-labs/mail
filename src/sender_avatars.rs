@@ -1,32 +1,46 @@
-//! Sender avatars from the address book: the saved contact's photo for an
-//! address, decoded once for the sizes the avatar shows at and kept for the
-//! session.
+//! Sender avatars: the saved contact's photo for an address, or the photo
+//! the mail server has, decoded once for the sizes the avatar shows at and
+//! kept for the session.
 //!
-//! Contact photos are local data, so loading them needs no remote-image
-//! opt-in. A photo that is missing or fails to decode is remembered as
-//! missing, and the address keeps its initials and hue instead.
+//! Contact photos are local data and server photos come from the account's
+//! own mail server, so loading them needs no remote-image opt-in. A photo
+//! that is missing is remembered as missing, and the address keeps its
+//! initials and hue instead. A failed load is retried with a growing delay.
 
 use crate::{ProfileAvatarImages, UiSender, avatar_tone, favicon, mail::CoreMailSource};
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    time::Instant,
+};
 use tokio::runtime::Handle;
 
-/// How many contact photos load at once, like the sender icons.
+/// How many sender photos load at once, like the sender icons.
 const CONCURRENCY: usize = 4;
+/// Decoded photos kept for the session before the oldest give way. Each is a
+/// few kilobytes.
+const MAX_CACHED: usize = 512;
 
 pub(crate) struct SenderAvatarUpdate {
     email: String,
     pixel_sides: (u32, u32),
     generation: u64,
     images: Option<ProfileAvatarImages>,
+    /// The load errored, so it is worth trying again rather than remembering
+    /// the address as having no photo.
+    failed: bool,
 }
 
-/// The decoded contact photos of sender addresses, with the negative cache
-/// of addresses that have none.
+/// The decoded sender photos, with the negative cache of addresses that have
+/// none and the backoff of the ones that failed.
 #[derive(Default)]
 pub(crate) struct SenderAvatars {
     images: HashMap<String, ProfileAvatarImages>,
+    /// The order photos were kept in, so the oldest can give way.
+    order: VecDeque<String>,
     pending: HashSet<String>,
     missing: HashSet<String>,
+    /// When a failed address may be asked again, with its attempt count.
+    retry: HashMap<String, (u8, Instant)>,
     pixel_sides: (u32, u32),
     generation: u64,
     /// Where loaded photos go; absent in tests that never load any.
@@ -41,7 +55,7 @@ impl SenderAvatars {
         }
     }
 
-    /// The contact photo loaded for `address`, if any.
+    /// The sender photo loaded for `address`, if any.
     pub(crate) fn images_for(&self, address: &str) -> Option<&ProfileAvatarImages> {
         self.images.get(&avatar_tone::address_key(address))
     }
@@ -51,33 +65,55 @@ impl SenderAvatars {
     pub(crate) fn invalidate(&mut self) -> bool {
         let had = !self.images.is_empty();
         self.generation = self.generation.wrapping_add(1);
-        self.images.clear();
-        self.pending.clear();
-        self.missing.clear();
+        self.clear();
         had
     }
 
-    /// Take one loaded photo. Returns whether a row now shows one that did
-    /// not before.
+    fn clear(&mut self) {
+        self.images.clear();
+        self.order.clear();
+        self.pending.clear();
+        self.missing.clear();
+        self.retry.clear();
+    }
+
+    /// Take one load result. Returns whether the caller should refresh its
+    /// rows: an accepted answer means another address may now be asked for.
     pub(crate) fn apply(&mut self, update: SenderAvatarUpdate) -> bool {
         if update.pixel_sides != self.pixel_sides || update.generation != self.generation {
             return false;
         }
         self.pending.remove(&update.email);
+        if update.failed {
+            let attempts = self
+                .retry
+                .get(&update.email)
+                .map_or(1, |(attempts, _)| attempts.saturating_add(1));
+            let retry_at = Instant::now() + crate::favicon_retry_delay(attempts);
+            self.retry.insert(update.email, (attempts, retry_at));
+            return true;
+        }
+        self.retry.remove(&update.email);
         match update.images {
             Some(images) => {
                 self.missing.remove(&update.email);
-                self.images.insert(update.email, images);
-                true
+                if self.images.insert(update.email.clone(), images).is_none() {
+                    self.order.push_back(update.email.clone());
+                }
+                while self.order.len() > MAX_CACHED {
+                    if let Some(oldest) = self.order.pop_front() {
+                        self.images.remove(&oldest);
+                    }
+                }
             }
             None => {
                 self.missing.insert(update.email);
-                false
             }
         }
+        true
     }
 
-    /// Start loading contact photos for `addresses` that have none yet.
+    /// Start loading sender photos for `addresses` that have none yet.
     pub(crate) fn schedule(
         &mut self,
         core: &CoreMailSource,
@@ -91,14 +127,13 @@ impl SenderAvatars {
         if self.pixel_sides != pixel_sides {
             self.pixel_sides = pixel_sides;
             self.generation = self.generation.wrapping_add(1);
-            self.images.clear();
-            self.pending.clear();
-            self.missing.clear();
+            self.clear();
         }
         let slots = CONCURRENCY.saturating_sub(self.pending.len());
         if slots == 0 {
             return;
         }
+        let now = Instant::now();
         let mut seen = HashSet::new();
         let mut to_fetch = Vec::new();
         for (address, account_id) in addresses {
@@ -109,6 +144,10 @@ impl SenderAvatars {
             if self.images.contains_key(&email)
                 || self.missing.contains(&email)
                 || self.pending.contains(&email)
+                || self
+                    .retry
+                    .get(&email)
+                    .is_some_and(|(_, retry_at)| *retry_at > now)
             {
                 continue;
             }
@@ -123,13 +162,15 @@ impl SenderAvatars {
             let tx = tx.clone();
             let generation = self.generation;
             runtime.spawn(async move {
-                let images = match core.sender_photo(account_id, email.clone()).await {
-                    Ok(Some(bytes)) => {
+                let (images, failed) = match core.sender_photo(account_id, email.clone()).await {
+                    Ok(Some(bytes)) => (
                         favicon::decode_profile_avatars(bytes, pixel_sides.0, pixel_sides.1)
                             .await
-                            .ok()
-                    }
-                    _ => None,
+                            .ok(),
+                        false,
+                    ),
+                    Ok(None) => (None, false),
+                    Err(_) => (None, true),
                 };
                 let _ = tx
                     .send(SenderAvatarUpdate {
@@ -137,6 +178,7 @@ impl SenderAvatars {
                         pixel_sides,
                         generation,
                         images,
+                        failed,
                     })
                     .await;
             });
@@ -167,6 +209,7 @@ mod tests {
             pixel_sides,
             generation,
             images: Some(images()),
+            failed: false,
         }
     }
 
@@ -191,5 +234,36 @@ mod tests {
         avatars.invalidate();
         assert!(!avatars.apply(update("b@example.com", (20, 30), 0)));
         assert!(avatars.images_for("b@example.com").is_none());
+    }
+
+    #[test]
+    fn an_address_without_a_photo_still_lets_the_next_one_load() {
+        let mut avatars = SenderAvatars {
+            pixel_sides: (20, 30),
+            ..Default::default()
+        };
+        let mut none = update("a@example.com", (20, 30), 0);
+        none.images = None;
+        // The answer must ask the caller to refresh, which starts the next
+        // address: a `false` would leave the queue stalled.
+        assert!(avatars.apply(none));
+        assert!(avatars.apply(update("b@example.com", (20, 30), 0)));
+    }
+
+    #[test]
+    fn a_failed_load_is_retried_later_not_remembered_as_missing() {
+        let mut avatars = SenderAvatars {
+            pixel_sides: (20, 30),
+            ..Default::default()
+        };
+        let mut failed = update("a@example.com", (20, 30), 0);
+        failed.failed = true;
+        failed.images = None;
+        assert!(avatars.apply(failed));
+        assert!(avatars.retry.contains_key("a@example.com"));
+        assert!(!avatars.missing.contains("a@example.com"));
+        // A later success clears the backoff.
+        assert!(avatars.apply(update("a@example.com", (20, 30), 0)));
+        assert!(!avatars.retry.contains_key("a@example.com"));
     }
 }
