@@ -27,7 +27,7 @@ use ews::sync_folder_items::Change as ItemChange;
 use ews::sync_folder_items::SyncFolderItems;
 use ews::{
     BaseFolderId, BaseItemId, BaseShape, Folder, FolderShape, ItemShape, OperationResponse,
-    RealItem, ResponseClass,
+    PathToElement, RealItem, ResponseClass,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
@@ -193,12 +193,26 @@ async fn sync_folder_hierarchy(
         .db
         .read(move |conn| repo::ews::hierarchy_state(conn, account_id))
         .await?;
+    // Without a state the server lists every folder again, and folders it no
+    // longer has (or that hold no mail) can be let go of.
+    let full_sync = state.is_none();
     let mut changes = Vec::new();
     loop {
         let message = client
             .call(SyncFolderHierarchy {
                 folder_shape: FolderShape {
                     base_shape: BaseShape::Default,
+                    // The default shape leaves the parent out, and the local
+                    // folder tree is built from it. The class tells mail
+                    // folders from the calendar, contacts and the rest.
+                    additional_properties: Some(vec![
+                        PathToElement::FieldURI {
+                            field_URI: "folder:ParentFolderId".to_string(),
+                        },
+                        PathToElement::FieldURI {
+                            field_URI: "folder:FolderClass".to_string(),
+                        },
+                    ]),
                 },
                 sync_folder_id: Some(BaseFolderId::DistinguishedFolderId {
                     id: "msgfolderroot".to_string(),
@@ -220,16 +234,33 @@ async fn sync_folder_hierarchy(
     ctx.db
         .write(move |conn| {
             let tx = conn.transaction()?;
+            let mut pending = Vec::new();
+            let mut seen = std::collections::HashSet::new();
             for change in changes {
                 match change {
                     FolderChange::Create { folder } | FolderChange::Update { folder } => {
-                        upsert_folder(&tx, account_id, &folder)?;
+                        if let Some(entry) = folder_entry(&folder) {
+                            seen.insert(entry.ews_id.clone());
+                            pending.push(entry);
+                        }
                     }
                     FolderChange::Delete { folder_id } => {
                         repo::ews::drop_folder(&tx, account_id, &folder_id.id)?;
                     }
                 }
             }
+            // Let go of the folders the server no longer lists (or that hold
+            // no mail) before placing the rest, so children of a dropped
+            // folder are left out with it instead of outliving it.
+            if full_sync {
+                for (ews_id, _) in repo::ews::list(&tx, account_id)? {
+                    if !seen.contains(&ews_id) {
+                        repo::ews::drop_folder(&tx, account_id, &ews_id)?;
+                    }
+                }
+                while repo::ews::drop_folders_under_missing(&tx, account_id)? > 0 {}
+            }
+            upsert_folders(&tx, account_id, pending)?;
             if let Some(state) = state {
                 repo::ews::set_hierarchy_state(&tx, account_id, &state)?;
             }
@@ -239,35 +270,148 @@ async fn sync_folder_hierarchy(
         .await
 }
 
-/// Adds or updates the local folder standing for one EWS folder. Only mail
-/// folders are listed; calendar, contacts, tasks and other non-mail folders
-/// stay out.
-fn upsert_folder(conn: &rusqlite::Connection, account_id: i64, folder: &Folder) -> Result<()> {
+/// One EWS folder to place: its EWS id, shown name and EWS parent.
+struct FolderEntry {
+    ews_id: String,
+    name: String,
+    parent: Option<String>,
+}
+
+/// The entry of a folder that holds mail. Calendar, contacts, tasks and the
+/// other non-mail folders stay out.
+fn folder_entry(folder: &Folder) -> Option<FolderEntry> {
     let Folder::Folder {
         folder_id,
         display_name,
+        parent_folder_id,
+        folder_class,
         ..
     } = folder
     else {
-        return Ok(());
+        return None;
     };
-    let Some(folder_id) = folder_id.as_ref() else {
-        return Ok(());
-    };
-    let Some(name) = display_name.as_deref().map(str::trim).filter(|n| !n.is_empty()) else {
-        return Ok(());
-    };
-    let role = role_for_name(name);
-    let folder = repo::folders::upsert_discovered(
-        conn,
-        account_id,
-        name,
-        Some("/"),
-        role,
-        true,
-        repo::folders::FolderPermissions::FULL,
-    )?;
-    repo::ews::set_folder(conn, account_id, &folder_id.id, folder)?;
+    let name = display_name.as_deref()?.trim();
+    if name.is_empty() {
+        return None;
+    }
+    if folder_class.as_deref().is_some_and(holds_no_mail) {
+        return None;
+    }
+    Some(FolderEntry {
+        ews_id: folder_id.as_ref()?.id.clone(),
+        name: name.to_owned(),
+        parent: parent_folder_id.as_ref().map(|parent| parent.id.clone()),
+    })
+}
+
+/// Whether a folder class says the folder holds something other than mail.
+/// Exchange keeps its mail in `IPF.Note` folders, and everything else beside
+/// them: `IPF` alone is the Yammer container, `IPF.StickyNote` the notes,
+/// `IPF.Journal`, `IPF.Configuration`, `IPF.Files` and so on. The conversation
+/// containers carry an `IPF.Note` subclass but hold no mail either.
+fn holds_no_mail(class: &str) -> bool {
+    !class.starts_with("IPF.Note") || class.starts_with("IPF.Note.Microsoft.Conversation")
+}
+
+/// Adds or updates the local folders, parents before their children, so each
+/// path follows the Exchange tree.
+fn upsert_folders(
+    conn: &rusqlite::Connection,
+    account_id: i64,
+    mut pending: Vec<FolderEntry>,
+) -> Result<()> {
+    // A folder whose parent is neither here nor placed yet waits a round;
+    // a cycle in the server's tree would otherwise loop forever.
+    while !pending.is_empty() {
+        let mut next = Vec::new();
+        let mut placed = Vec::new();
+        for entry in pending {
+            let parent = match &entry.parent {
+                None => Some(None),
+                Some(parent) => {
+                    if let Some(parent) = placed
+                        .iter()
+                        .find(|(ews_id, _)| ews_id == parent)
+                        .map(|(_, folder)| *folder)
+                    {
+                        Some(Some(parent))
+                    } else {
+                        match repo::ews::folder_local_id(conn, account_id, parent)? {
+                            Some(folder) => Some(Some(folder)),
+                            None => None,
+                        }
+                    }
+                }
+            };
+            let Some(parent) = parent else {
+                next.push(entry);
+                continue;
+            };
+            let path = match parent {
+                Some(parent_id) => {
+                    let parent = repo::folders::get(conn, parent_id)?
+                        .ok_or_else(|| CoreError::NotFound(format!("folder {parent_id}")))?;
+                    format!("{}/{name}", parent.path, name = entry.name)
+                }
+                None => entry.name.clone(),
+            };
+            let folder = match repo::ews::folder_local_id(conn, account_id, &entry.ews_id)? {
+                // The folder is known: follow the server's tree by renaming it
+                // where it stands, so its messages and settings come along.
+                Some(folder) => {
+                    let current = repo::folders::get(conn, folder)?
+                        .ok_or_else(|| CoreError::NotFound(format!("folder {folder}")))?;
+                    if current.path != path {
+                        if repo::folders::path_exists(conn, account_id, &path)? {
+                            tracing::warn!(
+                                account_id,
+                                ews_id = %entry.ews_id,
+                                path,
+                                "an Exchange folder's new path is taken; keeping its old one"
+                            );
+                        } else {
+                            repo::folders::rename_tree(
+                                conn,
+                                account_id,
+                                &current.path,
+                                &path,
+                                "/",
+                            )?;
+                        }
+                    }
+                    folder
+                }
+                None => {
+                    // Roles belong to the top-level well-known folders only.
+                    let role = match parent {
+                        None => role_for_name(&entry.name),
+                        Some(_) => None,
+                    };
+                    repo::folders::upsert_discovered(
+                        conn,
+                        account_id,
+                        &path,
+                        Some("/"),
+                        role,
+                        true,
+                        repo::folders::FolderPermissions::FULL,
+                    )?
+                }
+            };
+            repo::folders::set_parent(conn, folder, parent)?;
+            repo::ews::set_folder(conn, account_id, &entry.ews_id, folder)?;
+            placed.push((entry.ews_id, folder));
+        }
+        if placed.is_empty() {
+            tracing::warn!(
+                account_id,
+                folders = next.len(),
+                "Exchange folders whose parents are unknown were left out"
+            );
+            break;
+        }
+        pending = next;
+    }
     Ok(())
 }
 

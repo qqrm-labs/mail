@@ -26,6 +26,11 @@ pub(crate) const TYPES_NS_URI: &str = "http://schemas.microsoft.com/exchange/ser
 pub struct FolderShape {
     #[xml_struct(ns_prefix = "t")]
     pub base_shape: BaseShape,
+
+    /// A list of properties which should be included in addition to those
+    /// implied by [`Self::base_shape`].
+    #[xml_struct(ns_prefix = "t")]
+    pub additional_properties: Option<Vec<PathToElement>>,
 }
 
 /// The item properties which should be included in the response.
