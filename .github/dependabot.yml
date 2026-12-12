@@ -1,0 +1,32 @@
+# Fork standard: Dependabot is the only dependency updater in this
+# repository. Renovate is deliberately not used: Dependabot fully covers
+# cargo and github-actions here, and a second updater would only split
+# automation. No automerge yet; updates land as ordinary PRs. Fork-only:
+# this config is not proposed to upstream flectar/mail.
+version: 2
+multi-ecosystem-groups:
+  maintenance:
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "12:00"
+      timezone: "Europe/Moscow"
+
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    patterns: ["*"]
+    multi-ecosystem-group: "maintenance"
+    cooldown:
+      default-days: 7
+
+  - package-ecosystem: "cargo"
+    directory: "/"
+    patterns: ["*"]
+    multi-ecosystem-group: "maintenance"
+    cooldown:
+      default-days: 7
+    groups:
+      security:
+        applies-to: "security-updates"
+        patterns: ["*"]
