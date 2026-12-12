@@ -377,6 +377,9 @@ pub(super) fn apply_email(
         ui.set_email_tiles(ModelRc::new(VecModel::default()));
         let mut renderer = email_renderer.borrow_mut();
         renderer.set_email(prepared);
+        // A message taken from the cache keeps its layout when the viewport
+        // it was fitted to still matches, instead of laying out again.
+        renderer.restore_taken_view();
         renderer.restore_selection(bookmark);
         renderer.loaded_key = Some(key);
         renderer.set_visible_region(-scroll, ui.get_email_viewport_height());
@@ -407,6 +410,7 @@ pub(super) fn apply_email(
 
     let links = prepared.links.clone();
     email_renderer.borrow_mut().set_email(prepared);
+    email_renderer.borrow_mut().restore_taken_view();
     email_renderer.borrow_mut().restore_selection(bookmark);
     email_renderer.borrow_mut().loaded_key = Some(key);
     email_renderer

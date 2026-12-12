@@ -166,11 +166,23 @@ impl Drop for PreparedEmail {
     }
 }
 
+/// How a kept message was last shown: the viewport it was fitted to and the
+/// layout size it was painted at.
+#[derive(Clone, Copy, Default)]
+struct RetainedView {
+    fit: Option<(u32, u32)>,
+    size: Option<(u32, u32, u32, u32, u32)>,
+}
+
 /// One message kept behind the open one, with the source bytes it was made
 /// from as its weight in the cache.
 struct RetainedEmail {
     key: (u64, bool),
     source_bytes: usize,
+    /// Where it was shown, and in which colors, so coming back does not lay
+    /// it out again when nothing changed.
+    view: RetainedView,
+    appearance: EmailAppearance,
     email: PreparedEmail,
 }
 
@@ -237,6 +249,9 @@ pub struct GpuEmailRenderer {
     /// going back to one of them skips parsing, style resolution and layout.
     /// Bounded by [`MAX_RETAINED_MESSAGES`] and [`MAX_RETAINED_SOURCE_BYTES`].
     retained: VecDeque<RetainedEmail>,
+    /// Where the message last taken from the cache was shown, waiting for
+    /// [`Self::restore_taken_view`] after it is shown again.
+    taken_view: Option<RetainedView>,
     last_size: Option<(u32, u32, u32, u32, u32)>,
     dirty: bool,
     paint_dirty: bool,
@@ -301,6 +316,7 @@ impl GpuEmailRenderer {
             tiles_generation,
             email: None,
             retained: VecDeque::new(),
+            taken_view: None,
             last_size: None,
             dirty: false,
             paint_dirty: false,
@@ -652,6 +668,7 @@ impl GpuEmailRenderer {
         self.reset_view();
         self.email = None;
         self.retained.clear();
+        self.taken_view = None;
         self.resources
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -669,12 +686,19 @@ impl GpuEmailRenderer {
             return false;
         };
         let source_bytes = email.source_bytes;
+        let view = RetainedView {
+            fit: self.fit_viewport,
+            size: self.last_size,
+        };
+        let appearance = self.appearance;
         self.reset_view();
         // A newer copy of the same message replaces the old one.
         self.retained.retain(|kept| kept.key != key);
         self.retained.push_front(RetainedEmail {
             key,
             source_bytes,
+            view,
+            appearance,
             email,
         });
         self.trim_retained();
@@ -711,7 +735,23 @@ impl GpuEmailRenderer {
     /// style resolution or layout.
     pub fn take_retained(&mut self, key: (u64, bool)) -> Option<PreparedEmail> {
         let index = self.retained.iter().position(|kept| kept.key == key)?;
-        self.retained.remove(index).map(|kept| kept.email)
+        let kept = self.retained.remove(index)?;
+        // Coming back in another theme needs a fresh layout.
+        self.taken_view = (kept.appearance == self.appearance).then_some(kept.view);
+        Some(kept.email)
+    }
+
+    /// After a message taken from the cache is shown again: keep the layout
+    /// it already has when the viewport it was shown at is still the one on
+    /// screen.
+    pub fn restore_taken_view(&mut self) {
+        let Some(view) = self.taken_view.take() else {
+            return;
+        };
+        self.last_size = view.size;
+        if self.auto_fit && !self.dirty {
+            self.fit_viewport = view.fit;
+        }
     }
 
     /// Prepare for showing `key`: the open message is kept for next time, and
@@ -2873,6 +2913,33 @@ mod tests {
             .switch_to(second_key)
             .expect("the second message should be kept");
         assert_eq!(reused.document.id(), second_document);
+    }
+
+    #[test]
+    fn going_back_restores_the_view_it_was_shown_at() {
+        let mut renderer = GpuEmailRenderer::default();
+        renderer.set_auto_fit(true);
+        renderer.set_email(prepare_email_html("<p>First message</p>").unwrap());
+        renderer.loaded_key = Some((1, false));
+        renderer.render_cpu_if_needed(1100, 800, 1.0).unwrap();
+        let shown_size = renderer.last_size;
+
+        renderer.switch_to((2, false));
+        renderer.set_auto_fit(true);
+        renderer.set_email(prepare_email_html("<p>Second message</p>").unwrap());
+        renderer.loaded_key = Some((2, false));
+        renderer.render_cpu_if_needed(1100, 800, 1.0).unwrap();
+
+        // Coming back restores the viewport it was fitted to and the size it
+        // was laid out at, instead of measuring and laying it out again.
+        let back = renderer
+            .switch_to((1, false))
+            .expect("the first message is kept");
+        renderer.set_auto_fit(true);
+        renderer.set_email(back);
+        renderer.restore_taken_view();
+        assert_eq!(renderer.fit_viewport, Some((1100, 800)));
+        assert_eq!(renderer.last_size, shown_size);
     }
 
     #[test]
