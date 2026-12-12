@@ -3920,7 +3920,7 @@ async fn search_server(
         ImapSearch::Criteria { criteria, utf8 } if utf8 => format!("CHARSET UTF-8 {criteria}"),
         ImapSearch::Criteria { criteria, .. } => criteria,
     };
-    let scope = server::imap_folders(tree);
+    let scope = server::server_folders(tree);
     let account_id = config.id;
     let folders = ctx
         .db

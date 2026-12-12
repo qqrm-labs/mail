@@ -165,6 +165,19 @@ pub fn item_id(
     .map_err(Into::into)
 }
 
+/// The local message an EWS item became, if it is kept here.
+pub fn message_for_item(conn: &Connection, account_id: i64, item_id: &str) -> Result<Option<i64>> {
+    conn.query_row(
+        "SELECT message_id FROM ews_items
+         WHERE account_id = ?1 AND item_id = ?2 AND message_id IS NOT NULL
+         LIMIT 1",
+        params![account_id, item_id],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
 /// Remembers which message an EWS item became.
 pub fn record_item(
     conn: &Connection,

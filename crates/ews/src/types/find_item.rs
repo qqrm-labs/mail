@@ -2,7 +2,7 @@ use ews_proc_macros::operation_response;
 use serde::Deserialize;
 use xml_struct::XmlSerialize;
 
-use crate::{BaseFolderId, Groups, ItemShape, Items, View, MESSAGES_NS_URI};
+use crate::{BaseFolderId, Groups, ItemShape, Items, MESSAGES_NS_URI, View};
 
 /// Defines a request to find items in mailbox.
 ///
@@ -19,7 +19,49 @@ pub struct FindItem {
     #[xml_struct(flatten)]
     pub view: Option<View>,
 
+    /// The order results come in, which paging depends on.
+    pub sort_order: Option<SortOrder>,
+
     pub parent_folder_ids: Vec<BaseFolderId>,
+
+    /// Limits the items found to those matching it.
+    ///
+    /// See <https://learn.microsoft.com/en-us/exchange/client-developer/web-service-reference/querystring-querystringtype>
+    pub query_string: Option<QueryString>,
+}
+
+/// The order of the items an operation returns.
+///
+/// See <https://learn.microsoft.com/en-us/exchange/client-developer/web-service-reference/sortorder>
+#[derive(Clone, Debug, XmlSerialize)]
+pub struct SortOrder {
+    pub field_order: FieldOrder,
+}
+
+/// One sort key.
+///
+/// See <https://learn.microsoft.com/en-us/exchange/client-developer/web-service-reference/fieldorder>
+#[derive(Clone, Debug, XmlSerialize)]
+pub struct FieldOrder {
+    #[xml_struct(attribute)]
+    pub order: SortDirection,
+
+    pub field_uri: crate::PathToElement,
+}
+
+#[derive(Clone, Copy, Debug, XmlSerialize)]
+#[xml_struct(text)]
+pub enum SortDirection {
+    Ascending,
+    Descending,
+}
+
+/// A query in Advanced Query Syntax, the search syntax of Outlook's search
+/// box, such as `from:alice subject:invoice`.
+#[derive(Clone, Debug, XmlSerialize)]
+pub struct QueryString {
+    #[xml_struct(flatten)]
+    pub value: String,
 }
 
 /// Defines whether the search finds items in folders or the folders' dumpsters.
@@ -83,9 +125,9 @@ pub struct RootFolder {
 #[cfg(test)]
 mod tests {
     use crate::{
-        test_utils::{assert_deserialized_content, assert_serialized_content, minify_xml},
         BasePoint, BaseShape, Groups, ItemId, Items, Mailbox, Message, RealItem, ResponseClass,
         ResponseMessages,
+        test_utils::{assert_deserialized_content, assert_serialized_content, minify_xml},
     };
 
     use super::*;
@@ -98,6 +140,8 @@ mod tests {
                 base_shape: BaseShape::IdOnly,
                 ..Default::default()
             },
+            query_string: None,
+            sort_order: None,
             parent_folder_ids: vec![BaseFolderId::new_distinguished("deleteditems")],
             view: Some(View::IndexedPageItemView {
                 max_entries_returned: Some(6),
@@ -123,6 +167,43 @@ mod tests {
     }
 
     #[test]
+    fn test_serialize_find_item_query_string() {
+        let find_item = FindItem {
+            traversal: Traversal::Shallow,
+            item_shape: ItemShape {
+                base_shape: BaseShape::IdOnly,
+                ..Default::default()
+            },
+            parent_folder_ids: vec![BaseFolderId::new_distinguished("inbox")],
+            view: Some(View::IndexedPageItemView {
+                max_entries_returned: Some(10),
+                offset: 0,
+                base_point: BasePoint::Beginning,
+            }),
+            query_string: Some(QueryString {
+                value: "from:alice subject:invoice".to_string(),
+            }),
+            sort_order: None,
+        };
+
+        let expected = minify_xml(
+            r#"
+            <FindItem xmlns="http://schemas.microsoft.com/exchange/services/2006/messages" Traversal="Shallow">
+              <ItemShape>
+                <t:BaseShape>IdOnly</t:BaseShape>
+              </ItemShape>
+              <IndexedPageItemView MaxEntriesReturned="10" BasePoint="Beginning" Offset="0"/>
+              <ParentFolderIds>
+                <t:DistinguishedFolderId Id="inbox"></t:DistinguishedFolderId>
+              </ParentFolderIds>
+              <QueryString>from:alice subject:invoice</QueryString>
+            </FindItem>"#,
+        );
+
+        assert_serialized_content(&find_item, "FindItem", &expected);
+    }
+
+    #[test]
     fn test_serialize_find_item_fractional_page_item_view() {
         let find_item = FindItem {
             traversal: Traversal::Shallow,
@@ -130,6 +211,8 @@ mod tests {
                 base_shape: BaseShape::IdOnly,
                 ..Default::default()
             },
+            query_string: None,
+            sort_order: None,
             parent_folder_ids: vec![BaseFolderId::new_distinguished("inbox")],
             view: Some(View::FractionalPageItemView {
                 max_entries_returned: Some(12),
@@ -161,6 +244,8 @@ mod tests {
                 base_shape: BaseShape::IdOnly,
                 ..Default::default()
             },
+            query_string: None,
+            sort_order: None,
             parent_folder_ids: vec![BaseFolderId::new_distinguished("calendar")],
             view: Some(View::CalendarView {
                 max_entries_returned: Some(2),
@@ -193,6 +278,8 @@ mod tests {
                 base_shape: BaseShape::IdOnly,
                 ..Default::default()
             },
+            query_string: None,
+            sort_order: None,
             parent_folder_ids: vec![BaseFolderId::new_distinguished_in_mailbox(
                 "calendar",
                 Mailbox {
@@ -235,6 +322,8 @@ mod tests {
                 base_shape: BaseShape::IdOnly,
                 ..Default::default()
             },
+            query_string: None,
+            sort_order: None,
             parent_folder_ids: vec![BaseFolderId::new_distinguished("contacts")],
             view: Some(View::ContactsView {
                 max_entries_returned: Some(3),

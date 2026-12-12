@@ -7,8 +7,8 @@
 //! for changes.
 
 use super::engine::{
-    PriorityFetchCmd, RestoreRequest, SyncCmd, SyncCtx, caught_up, check_interval, set_state,
-    set_state_error, wait_for_turn,
+    PriorityFetchCmd, RestoreRequest, ServerHits, SyncCmd, SyncCtx, caught_up, check_interval,
+    set_state, set_state_error, wait_for_turn,
 };
 use super::ingest::{self, Delivery, Importer};
 use super::pacing::{self, Backoff};
@@ -20,14 +20,15 @@ use crate::exchange::client::{EwsClient, ews_url};
 use crate::models::{AccountConfig, AccountSettings, now_ms, roles};
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
+use ews::find_item::{FieldOrder, FindItem, QueryString, SortDirection, SortOrder, Traversal};
+use ews::get_item::GetItem;
 use ews::sync_folder_hierarchy::Change as FolderChange;
 use ews::sync_folder_hierarchy::SyncFolderHierarchy;
-use ews::get_item::GetItem;
 use ews::sync_folder_items::Change as ItemChange;
 use ews::sync_folder_items::SyncFolderItems;
 use ews::{
-    BaseFolderId, BaseItemId, BaseShape, Folder, FolderShape, ItemShape, OperationResponse,
-    PathToElement, RealItem, ResponseClass,
+    BaseFolderId, BaseItemId, BasePoint, BaseShape, Folder, FolderShape, ItemShape,
+    OperationResponse, PathToElement, RealItem, ResponseClass, View,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
@@ -109,8 +110,16 @@ pub(crate) async fn run(ctx: SyncCtx, mut config: AccountConfig, mut inputs: Inp
                         "attachments of Exchange mail are read from the stored message".into(),
                     ));
                 }
-                Some(PriorityFetchCmd::Search { complete, .. }) => {
-                    let _ = complete.send(Err("Exchange servers can't search yet".into()));
+                Some(PriorityFetchCmd::Search {
+                    tree,
+                    cursor,
+                    limit,
+                    complete,
+                }) => {
+                    let result = search_server(&ctx, &config, &tree, &cursor, limit)
+                        .await
+                        .map_err(|error| error.to_string());
+                    let _ = complete.send(result);
                 }
             },
             request = inputs.restores.recv() => match request {
@@ -147,17 +156,17 @@ fn finish(
 async fn run_actions(ctx: &SyncCtx, config: &AccountConfig) -> Result<()> {
     let password =
         credentials::load_async(ctx.credentials.clone(), config.id, Slot::Password).await?;
-    let client = EwsClient::connect(&ews_url(&config.incoming_host), &config.username, &password)
-        .await?;
+    let client =
+        EwsClient::connect(&ews_url(&config.incoming_host), &config.username, &password).await?;
     crate::exchange::actions::run_due_actions(ctx, config, &client).await
 }
 
 /// One sync of the account: sign in, folder hierarchy, then folders' mail.
 async fn sync(ctx: &SyncCtx, config: &AccountConfig) -> Result<()> {
-    let password = credentials::load_async(ctx.credentials.clone(), config.id, Slot::Password)
-        .await?;
-    let client = EwsClient::connect(&ews_url(&config.incoming_host), &config.username, &password)
-        .await?;
+    let password =
+        credentials::load_async(ctx.credentials.clone(), config.id, Slot::Password).await?;
+    let client =
+        EwsClient::connect(&ews_url(&config.incoming_host), &config.username, &password).await?;
     // Queued actions first, so their server-side changes are what the pull
     // below sees.
     if let Err(error) = crate::exchange::actions::run_due_actions(ctx, config, &client).await {
@@ -526,6 +535,7 @@ async fn sync_folder_items(
                 folder,
                 &item_id.id,
                 item_id.change_key.as_deref(),
+                false,
             )
             .await?
             {
@@ -551,7 +561,8 @@ async fn sync_folder_items(
 }
 
 /// Fetches one message's MIME content and stores it. Returns whether it was
-/// stored as a new message.
+/// stored as a new message. `quiet` keeps found mail from running rules or
+/// announcing itself as new.
 async fn fetch_message(
     ctx: &SyncCtx,
     config: &AccountConfig,
@@ -559,6 +570,7 @@ async fn fetch_message(
     folder: &repo::folders::Folder,
     item_id: &str,
     change_key: Option<&str>,
+    quiet: bool,
 ) -> Result<bool> {
     let response = client
         .call_raw(GetItem {
@@ -608,6 +620,7 @@ async fn fetch_message(
                 has_attachments,
                 size,
             },
+            quiet,
         )
         .await;
     }
@@ -633,6 +646,7 @@ async fn store(
     change_key: Option<&str>,
     raw: Vec<u8>,
     fields: DeliveryFields,
+    quiet: bool,
 ) -> Result<bool> {
     let account_id = config.id;
     let (parsed, raw) = tokio::task::spawn_blocking(move || (ingest::parse_or_text(&raw), raw))
@@ -687,19 +701,25 @@ async fn store(
                 ingest::store_body(tx, imported.message_id, &path_string, &parsed)?;
             repo::threads::recompute(tx, imported.thread_id)?;
             if !crate::turn_away(tx, imported.message_id)? {
-                let sorted = crate::rules::Sorter::load(tx, account_id)?.arrived(
-                    tx,
-                    imported.message_id,
-                    crate::rules::Arrival {
-                        headers: Some(header_fields),
-                        text: parsed.text.clone(),
-                        attachments_known: true,
-                    },
-                )?;
-                if !sorted.unwanted {
-                    importer.learn_contacts(tx, &parsed.headers, &imported)?;
+                if quiet {
+                    // Found mail is old mail: it does not run rules or
+                    // announce itself.
+                    importer.announce(tx, &imported, false)?;
+                } else {
+                    let sorted = crate::rules::Sorter::load(tx, account_id)?.arrived(
+                        tx,
+                        imported.message_id,
+                        crate::rules::Arrival {
+                            headers: Some(header_fields),
+                            text: parsed.text.clone(),
+                            attachments_known: true,
+                        },
+                    )?;
+                    if !sorted.unwanted {
+                        importer.learn_contacts(tx, &parsed.headers, &imported)?;
+                    }
+                    importer.announce(tx, &imported, !sorted.silent())?;
                 }
-                importer.announce(tx, &imported, !sorted.silent())?;
             }
             let message_id = imported.message_id;
             let (mut thread_ids, fresh) = importer.finish(tx)?;
@@ -741,7 +761,7 @@ async fn store(
         tracing::warn!(account_id, message_id, %error, "could not record an Exchange message's invitations");
     }
     ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
-    if !fresh.is_empty() {
+    if !quiet && !fresh.is_empty() {
         ctx.bus.emit(CoreEvent::MailNew {
             account_id,
             thread_ids: fresh,
@@ -754,14 +774,10 @@ async fn store(
 /// from this device. Returns the new file's path.
 async fn restore(ctx: &SyncCtx, config: &AccountConfig, message_id: i64) -> Result<String> {
     let account_id = config.id;
-    let password = credentials::load_async(ctx.credentials.clone(), account_id, Slot::Password)
-        .await?;
-    let client = EwsClient::connect(
-        &ews_url(&config.incoming_host),
-        &config.username,
-        &password,
-    )
-    .await?;
+    let password =
+        credentials::load_async(ctx.credentials.clone(), account_id, Slot::Password).await?;
+    let client =
+        EwsClient::connect(&ews_url(&config.incoming_host), &config.username, &password).await?;
     let item_id = ctx
         .db
         .read(move |conn| repo::ews::item_for_message(conn, message_id))
@@ -798,6 +814,148 @@ async fn restore(ctx: &SyncCtx, config: &AccountConfig, message_id: i64) -> Resu
         }
     }
     Ok(path_string)
+}
+
+/// Searches the account's Exchange folders for `tree`, one indexed page of
+/// each folder at a time: the newest matches not kept here are fetched and
+/// kept, and the matches already kept are returned. Their bodies come when
+/// opened.
+async fn search_server(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    tree: &crate::search::Expr,
+    cursor: &crate::models::ServerSearchCursor,
+    limit: usize,
+) -> Result<ServerHits> {
+    use crate::search::server::{Folders, server_folders};
+    let query = crate::search::server::ews(tree, &chrono::Local);
+    let scope = server_folders(tree);
+    let account_id = config.id;
+    let folders = ctx
+        .db
+        .read(move |conn| repo::folders::list(conn, Some(account_id)))
+        .await?
+        .into_iter()
+        .filter(|folder| folder.selectable)
+        .filter(|folder| match &scope {
+            Folders::Roles(roles) => folder
+                .role
+                .as_deref()
+                .is_some_and(|role| roles.contains(&role)),
+            Folders::All => true,
+            Folders::Usual => !matches!(folder.role.as_deref(), Some("trash" | "spam")),
+        })
+        .collect::<Vec<_>>();
+    let password =
+        credentials::load_async(ctx.credentials.clone(), account_id, Slot::Password).await?;
+    let client =
+        EwsClient::connect(&ews_url(&config.incoming_host), &config.username, &password).await?;
+    let mut message_ids = Vec::new();
+    let mut next_below: Vec<(i64, u32)> = Vec::new();
+    let mut more = false;
+    let mut stored = 0usize;
+    for folder in &folders {
+        let folder_id = folder.id;
+        let ews_id = ctx
+            .db
+            .read(move |conn| repo::ews::folder_id(conn, account_id, folder_id))
+            .await?;
+        let Some(ews_id) = ews_id else {
+            continue;
+        };
+        let offset = cursor
+            .below
+            .iter()
+            .find(|(id, _)| *id == folder.id)
+            .map(|(_, offset)| *offset)
+            .unwrap_or(0);
+        let wanted = limit.saturating_sub(stored).max(1);
+        let response = client
+            .call(FindItem {
+                traversal: Traversal::Shallow,
+                item_shape: ItemShape {
+                    base_shape: BaseShape::IdOnly,
+                    include_mime_content: Some(false),
+                    additional_properties: None,
+                },
+                view: Some(View::IndexedPageItemView {
+                    max_entries_returned: Some(wanted),
+                    offset: usize::try_from(offset).unwrap_or(usize::MAX),
+                    base_point: BasePoint::Beginning,
+                }),
+                sort_order: Some(SortOrder {
+                    field_order: FieldOrder {
+                        order: SortDirection::Descending,
+                        field_uri: PathToElement::FieldURI {
+                            field_URI: "item:DateTimeReceived".to_owned(),
+                        },
+                    },
+                }),
+                parent_folder_ids: vec![BaseFolderId::FolderId {
+                    id: ews_id,
+                    change_key: None,
+                }],
+                query_string: (!query.is_empty()).then(|| QueryString {
+                    value: query.clone(),
+                }),
+            })
+            .await?;
+        let root = response.root_folder;
+        let total = root.total_items_in_view.unwrap_or(0) as u32;
+        let returned = root.items.inner.len() as u32;
+        let last = root
+            .includes_last_item_in_range
+            .unwrap_or(returned < wanted as u32);
+        for item in root.items.inner {
+            let Some(item_id) = item
+                .inner_message()
+                .and_then(|message| message.item_id.as_ref())
+                .map(|id| id.id.clone())
+            else {
+                continue;
+            };
+            let kept = {
+                let item_id = item_id.clone();
+                ctx.db
+                    .read(move |conn| repo::ews::message_for_item(conn, account_id, &item_id))
+                    .await?
+            };
+            if let Some(message_id) = kept {
+                message_ids.push(message_id);
+                continue;
+            }
+            if stored >= limit {
+                more = true;
+                continue;
+            }
+            if fetch_message(ctx, config, &client, folder, &item_id, None, true).await? {
+                stored += 1;
+            }
+            let message_id = {
+                let item_id = item_id.clone();
+                ctx.db
+                    .read(move |conn| repo::ews::message_for_item(conn, account_id, &item_id))
+                    .await?
+            };
+            if let Some(message_id) = message_id {
+                message_ids.push(message_id);
+            }
+        }
+        let next = offset.saturating_add(returned);
+        if !last && returned > 0 && next < total {
+            next_below.push((folder.id, next));
+            more = true;
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    message_ids.retain(|id| seen.insert(*id));
+    Ok(ServerHits {
+        message_ids,
+        next: more.then(|| crate::models::ServerSearchCursor {
+            below: next_below,
+            ..cursor.clone()
+        }),
+    })
 }
 
 fn new_original_path(ctx: &SyncCtx, account_id: i64) -> std::path::PathBuf {
@@ -881,7 +1039,10 @@ mod tests {
         upsert_folders(
             &conn,
             1,
-            vec![entry("A2", "Archive", None), entry("A1", "2026", Some("A2"))],
+            vec![
+                entry("A2", "Archive", None),
+                entry("A1", "2026", Some("A2")),
+            ],
         )
         .unwrap();
 
@@ -893,7 +1054,10 @@ mod tests {
         let moved = repo::folders::get(&conn, flat).unwrap().unwrap();
         assert_eq!(moved.path, "Archive/2026");
         assert_eq!(moved.parent_id, Some(archive.id));
-        assert_eq!(repo::ews::folder_local_id(&conn, 1, "A1").unwrap(), Some(flat));
+        assert_eq!(
+            repo::ews::folder_local_id(&conn, 1, "A1").unwrap(),
+            Some(flat)
+        );
         assert!(!repo::folders::path_exists(&conn, 1, "2026").unwrap());
     }
 
