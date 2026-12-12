@@ -1,0 +1,8 @@
+# Fork standard (recorded in template-project-rs): the toolchain floats on
+# stable; Cargo.lock plus --locked in CI pin the dependency set. Dependabot
+# does not update this file, by design. Fork-only and kept on the fork's
+# developer branch, not on feature branches: features stay clean, separable
+# implementations that upstream may cherry-pick as a whole.
+[toolchain]
+channel = "stable"
+components = ["rustfmt", "clippy"]
