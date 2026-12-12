@@ -8443,7 +8443,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         .and_then(MailTarget::of),
                 )
         };
-        match select_message(&app, &state_for_selection, &runtime_for_selection, id) {
+        match select_message_fast(&app, &state_for_selection, &runtime_for_selection, id) {
             Ok(_) => {}
             Err(error) => {
                 app.set_render_status(UiMessage::detail("Message load failed: {}", error));

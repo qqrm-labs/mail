@@ -342,16 +342,20 @@ pub(super) fn apply_email(
     } else {
         None
     };
-    // Drop the old DOM, decoded images and tile model before allocating the
-    // replacement. Selection offsets above are small and can be restored.
-    email_renderer.borrow_mut().clear();
+    // Keep the message just left ready for going back to it, and take it
+    // back instead of parsing it again. Selection offsets above are small
+    // and can be restored.
+    let kept = email_renderer.borrow_mut().switch_to(key);
     ui.set_email_tiles(ModelRc::default());
     ui.set_email_links(ModelRc::default());
     reader.set_items(ModelRc::default());
     reader.set_images(ModelRc::default());
-    let prepare_result = email_renderer
-        .borrow()
-        .prepare_email_html(html, allow_remote_images);
+    let prepare_result = match kept {
+        Some(prepared) => Ok(prepared),
+        None => email_renderer
+            .borrow()
+            .prepare_email_html(html, allow_remote_images),
+    };
     let prepared = match prepare_result {
         Ok(prepared) => prepared,
         Err(error) => {
