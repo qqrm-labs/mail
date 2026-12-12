@@ -55,7 +55,7 @@ autobins = false
 path = "src/lib.rs"
 
 [[bin]]
-name = "better-mail"
+name = "flectar-mail"
 path = "src/desktop.rs"
 
 [features]

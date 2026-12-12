@@ -20,7 +20,7 @@
 
 [Setup]
 AppId={{B3F4C53F-77C7-4639-9938-C01A21F4A0B9}
-AppName=Better Mail
+AppName=Flectar Mail
 AppVersion={#AppVersion}
 VersionInfoVersion={#NativeVersion}
 AppPublisher=Flectar
@@ -51,16 +51,16 @@ Source: "..\..\target\package\windows\*"; DestDir: "{app}"; Flags: ignoreversion
 ; src/mailto_links.rs requires. src/default_email_app.rs writes the same
 ; layout under other names for the portable build.
 [Registry]
-Root: HKA; Subkey: "Software\Classes\FlectarMail.Url.mailto"; ValueType: string; ValueName: ""; ValueData: "Better Mail email link"; Flags: uninsdeletekey
-Root: HKA; Subkey: "Software\Classes\FlectarMail.Url.mailto"; ValueType: string; ValueName: "FriendlyTypeName"; ValueData: "Better Mail email link"
+Root: HKA; Subkey: "Software\Classes\FlectarMail.Url.mailto"; ValueType: string; ValueName: ""; ValueData: "Flectar Mail email link"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\FlectarMail.Url.mailto"; ValueType: string; ValueName: "FriendlyTypeName"; ValueData: "Flectar Mail email link"
 Root: HKA; Subkey: "Software\Classes\FlectarMail.Url.mailto\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\flectar-mail.exe"",0"
 Root: HKA; Subkey: "Software\Classes\FlectarMail.Url.mailto\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\flectar-mail.exe"" --mailto ""%1"""
-Root: HKA; Subkey: "Software\Clients\Mail\Better Mail"; Flags: uninsdeletekey
-Root: HKA; Subkey: "Software\Clients\Mail\Better Mail\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "Better Mail"
-Root: HKA; Subkey: "Software\Clients\Mail\Better Mail\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Native, offline-first email client"
-Root: HKA; Subkey: "Software\Clients\Mail\Better Mail\Capabilities"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: """{app}\flectar-mail.exe"",0"
-Root: HKA; Subkey: "Software\Clients\Mail\Better Mail\Capabilities\URLAssociations"; ValueType: string; ValueName: "mailto"; ValueData: "FlectarMail.Url.mailto"
-Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "Better Mail"; ValueData: "Software\Clients\Mail\Better Mail\Capabilities"; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Clients\Mail\Flectar Mail"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Clients\Mail\Flectar Mail\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "Flectar Mail"
+Root: HKA; Subkey: "Software\Clients\Mail\Flectar Mail\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Native, offline-first email client"
+Root: HKA; Subkey: "Software\Clients\Mail\Flectar Mail\Capabilities"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: """{app}\flectar-mail.exe"",0"
+Root: HKA; Subkey: "Software\Clients\Mail\Flectar Mail\Capabilities\URLAssociations"; ValueType: string; ValueName: "mailto"; ValueData: "FlectarMail.Url.mailto"
+Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "Flectar Mail"; ValueData: "Software\Clients\Mail\Flectar Mail\Capabilities"; Flags: uninsdeletevalue
 ; Windows that open links belong to the app's taskbar button.
 Root: HKA; Subkey: "Software\Classes\FlectarMail.Url.mailto"; ValueType: string; ValueName: "AppUserModelID"; ValueData: "Flectar.FlectarMail"
 
