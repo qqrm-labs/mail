@@ -15,7 +15,13 @@ pub(crate) async fn connect(
     config: &AccountConfig,
 ) -> Result<EwsClient> {
     let password = credentials::load_async(credentials, config.id, Slot::Password).await?;
-    EwsClient::connect(&ews_url(&config.incoming_host), &config.username, &password).await
+    EwsClient::connect(
+        crate::net::proxy::Owner::Account(config.id),
+        &ews_url(&config.incoming_host),
+        &config.username,
+        &password,
+    )
+    .await
 }
 
 /// Creates a mail folder under `parent` (an EWS folder id), or at the top of

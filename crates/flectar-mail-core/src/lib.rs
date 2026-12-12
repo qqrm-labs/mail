@@ -2801,15 +2801,18 @@ impl Core {
     /// Checks an Exchange account's EWS endpoint and sign-in by asking for
     /// the Inbox.
     async fn check_ews(&self, args: &mut AddPasswordAccountArgs, id: i64) -> Result<()> {
-        let _ = id;
         let url = crate::exchange::client::ews_url(&args.incoming_host);
-        let client =
-            crate::exchange::client::EwsClient::connect(&url, &args.username, &args.password)
-                .await
-                .map_err(|error| match error {
-                    CoreError::Auth(message) => CoreError::Auth(message),
-                    other => other,
-                })?;
+        let client = crate::exchange::client::EwsClient::connect(
+            net::proxy::Owner::Account(id),
+            &url,
+            &args.username,
+            &args.password,
+        )
+        .await
+        .map_err(|error| match error {
+            CoreError::Auth(message) => CoreError::Auth(message),
+            other => other,
+        })?;
         client
             .call(ews::get_folder::GetFolder {
                 folder_shape: ews::FolderShape {

@@ -1,6 +1,7 @@
 //! A signed-in EWS session and the typed SOAP calls made through it.
 
 use crate::error::{CoreError, Result};
+use crate::net::proxy;
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use ews::server_version::ExchangeServerVersion;
@@ -16,31 +17,45 @@ const MAX_RESPONSE_BYTES: usize = 256 * 1024 * 1024;
 
 /// A signed-in EWS session.
 ///
-/// NTLM authentication is completed once when the session opens; the server's
-/// session cookie then carries every later request through the same
-/// [`reqwest::Client`].
+/// NTLM authenticates a connection, not a session, so the sign-in is kept and
+/// answered again when a fresh connection is challenged. The server's session
+/// cookie carries the requests that stay on an authenticated connection, all
+/// through the same [`reqwest::Client`].
 pub struct EwsClient {
     http: reqwest::Client,
     /// The Exchange Web Services endpoint, such as
     /// `https://owa.example.com/EWS/Exchange.asmx`.
     url: String,
+    username: String,
+    password: String,
 }
 
 impl EwsClient {
     /// Signs in to the EWS endpoint at `url` with a domain account.
     ///
     /// `username` may be `DOMAIN\user`, `user@domain`, or a bare user name.
-    pub async fn connect(url: &str, username: &str, password: &str) -> Result<Self> {
-        let http = crate::net::tls::client_builder()
+    /// `owner` picks the proxy and certificate settings of the connection.
+    pub async fn connect(
+        owner: proxy::Owner,
+        url: &str,
+        username: &str,
+        password: &str,
+    ) -> Result<Self> {
+        let http = proxy::http_builder(owner)
             .cookie_store(true)
+            // NTLM needs one connection, and IIS refuses Windows sign-in
+            // over HTTP/2.
+            .http1_only()
             .timeout(REQUEST_TIMEOUT)
             .build()
             .map_err(|error| CoreError::Network(format!("EWS client: {error}")))?;
         let client = Self {
             http,
             url: url.to_owned(),
+            username: username.to_owned(),
+            password: password.to_owned(),
         };
-        client.sign_in(username, password).await?;
+        client.sign_in().await?;
         Ok(client)
     }
 
@@ -50,12 +65,13 @@ impl EwsClient {
     }
 
     /// Runs the NTLM negotiate/challenge/authenticate exchange once.
-    async fn sign_in(&self, username: &str, password: &str) -> Result<()> {
+    async fn sign_in(&self) -> Result<()> {
         let local_hostname = hostname::get()
             .ok()
             .and_then(|name| name.into_string().ok())
             .unwrap_or_default();
-        let (domain, user) = split_login(username);
+        let (domain, user) = split_login(&self.username);
+        let password = &self.password;
 
         let nego_flags = Flags::NEGOTIATE_UNICODE
             | Flags::REQUEST_TARGET
@@ -194,16 +210,15 @@ impl EwsClient {
         let xml = envelope
             .as_xml_document()
             .map_err(|error| CoreError::Ews(format!("{}: {error}", <Op as Operation>::NAME)))?;
-        let response = self
-            .http
-            .post(&self.url)
-            .header(reqwest::header::CONTENT_TYPE, "text/xml; charset=utf-8")
-            .body(xml)
-            .send()
-            .await
-            .map_err(|error| {
-                CoreError::Network(format!("EWS {}: {error}", <Op as Operation>::NAME))
-            })?;
+        let name = <Op as Operation>::NAME;
+        let mut response = self.post_xml(name, &xml).await?;
+        // NTLM signs in a connection, not a session: a request that lands on
+        // a fresh connection is challenged again. Answer the challenge and
+        // repeat the request once.
+        if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+            self.sign_in().await?;
+            response = self.post_xml(name, &xml).await?;
+        }
         let status = response.status();
         if status == reqwest::StatusCode::UNAUTHORIZED {
             return Err(CoreError::Auth(format!(
@@ -240,6 +255,17 @@ impl EwsClient {
         let envelope = Envelope::<Op::Response>::from_xml_document(&bytes)
             .map_err(|error| CoreError::Ews(format!("EWS {}: {error}", <Op as Operation>::NAME)))?;
         Ok(envelope.body)
+    }
+
+    /// Posts one serialized SOAP request to the endpoint.
+    async fn post_xml(&self, name: &'static str, xml: &[u8]) -> Result<reqwest::Response> {
+        self.http
+            .post(&self.url)
+            .header(reqwest::header::CONTENT_TYPE, "text/xml; charset=utf-8")
+            .body(xml.to_vec())
+            .send()
+            .await
+            .map_err(|error| CoreError::Network(format!("EWS {name}: {error}")))
     }
 }
 

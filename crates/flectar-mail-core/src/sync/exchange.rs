@@ -20,9 +20,10 @@ use crate::exchange::client::{EwsClient, ews_url};
 use crate::models::{AccountConfig, AccountSettings, now_ms, roles};
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
+use ews::get_folder::GetFolder;
+use ews::get_item::GetItem;
 use ews::sync_folder_hierarchy::Change as FolderChange;
 use ews::sync_folder_hierarchy::SyncFolderHierarchy;
-use ews::get_item::GetItem;
 use ews::sync_folder_items::Change as ItemChange;
 use ews::sync_folder_items::SyncFolderItems;
 use ews::{
@@ -146,8 +147,13 @@ fn finish(
 async fn run_actions(ctx: &SyncCtx, config: &AccountConfig) -> Result<()> {
     let password =
         credentials::load_async(ctx.credentials.clone(), config.id, Slot::Password).await?;
-    let client = EwsClient::connect(&ews_url(&config.incoming_host), &config.username, &password)
-        .await?;
+    let client = EwsClient::connect(
+        crate::net::proxy::Owner::Account(config.id),
+        &ews_url(&config.incoming_host),
+        &config.username,
+        &password,
+    )
+    .await?;
     crate::exchange::actions::run_due_actions(ctx, config, &client).await
 }
 
@@ -155,8 +161,13 @@ async fn run_actions(ctx: &SyncCtx, config: &AccountConfig) -> Result<()> {
 async fn sync(ctx: &SyncCtx, config: &AccountConfig) -> Result<()> {
     let password = credentials::load_async(ctx.credentials.clone(), config.id, Slot::Password)
         .await?;
-    let client = EwsClient::connect(&ews_url(&config.incoming_host), &config.username, &password)
-        .await?;
+    let client = EwsClient::connect(
+        crate::net::proxy::Owner::Account(config.id),
+        &ews_url(&config.incoming_host),
+        &config.username,
+        &password,
+    )
+    .await?;
     // Queued actions first, so their server-side changes are what the pull
     // below sees.
     if let Err(error) = crate::exchange::actions::run_due_actions(ctx, config, &client).await {
@@ -230,6 +241,11 @@ async fn sync_folder_hierarchy(
             break;
         }
     }
+    // Top-level folders name the mailbox root as their parent, and the root
+    // is not itself one of the folders being synced. Its id is read here so
+    // those folders are placed at the top instead of waiting for a parent
+    // that never comes.
+    let root_id = mailbox_root_id(client).await?;
     let state = state;
     ctx.db
         .write(move |conn| {
@@ -240,6 +256,7 @@ async fn sync_folder_hierarchy(
                 match change {
                     FolderChange::Create { folder } | FolderChange::Update { folder } => {
                         if let Some(entry) = folder_entry(&folder) {
+                            let entry = top_level_parent(entry, root_id.as_deref());
                             seen.insert(entry.ews_id.clone());
                             pending.push(entry);
                         }
@@ -260,14 +277,44 @@ async fn sync_folder_hierarchy(
                 }
                 while repo::ews::drop_folders_under_missing(&tx, account_id)? > 0 {}
             }
-            upsert_folders(&tx, account_id, pending)?;
-            if let Some(state) = state {
+            let left_out = upsert_folders(&tx, account_id, pending)?;
+            // A folder that could not be placed is listed again only by a
+            // full sync, so the state is kept back until every folder is in.
+            if left_out == 0
+                && let Some(state) = state
+            {
                 repo::ews::set_hierarchy_state(&tx, account_id, &state)?;
             }
             tx.commit()?;
             Ok(())
         })
         .await
+}
+
+/// The EWS id of the mailbox root, the parent of the top-level folders.
+async fn mailbox_root_id(client: &EwsClient) -> Result<Option<String>> {
+    let message = client
+        .call(GetFolder {
+            folder_shape: FolderShape {
+                base_shape: BaseShape::IdOnly,
+                additional_properties: None,
+            },
+            folder_ids: vec![BaseFolderId::DistinguishedFolderId {
+                id: "msgfolderroot".to_string(),
+                change_key: None,
+                mailbox: None,
+            }],
+        })
+        .await?;
+    for folder in message.folders.inner {
+        if let Folder::Folder {
+            folder_id: Some(id), ..
+        } = folder
+        {
+            return Ok(Some(id.id));
+        }
+    }
+    Ok(None)
 }
 
 /// One EWS folder to place: its EWS id, shown name and EWS parent.
@@ -304,6 +351,15 @@ fn folder_entry(folder: &Folder) -> Option<FolderEntry> {
     })
 }
 
+/// Places `entry` at the top of the mailbox when its parent is the mailbox
+/// root, which is not a folder of its own here.
+fn top_level_parent(mut entry: FolderEntry, root_id: Option<&str>) -> FolderEntry {
+    if root_id.is_some() && entry.parent.as_deref() == root_id {
+        entry.parent = None;
+    }
+    entry
+}
+
 /// Whether a folder class says the folder holds something other than mail.
 /// Exchange keeps its mail in `IPF.Note` folders, and everything else beside
 /// them: `IPF` alone is the Yammer container, `IPF.StickyNote` the notes,
@@ -314,12 +370,13 @@ fn holds_no_mail(class: &str) -> bool {
 }
 
 /// Adds or updates the local folders, parents before their children, so each
-/// path follows the Exchange tree.
+/// path follows the Exchange tree. Returns how many folders were left out
+/// because their parent is unknown.
 fn upsert_folders(
     conn: &rusqlite::Connection,
     account_id: i64,
     mut pending: Vec<FolderEntry>,
-) -> Result<()> {
+) -> Result<usize> {
     // A folder whose parent is neither here nor placed yet waits a round;
     // a cycle in the server's tree would otherwise loop forever.
     while !pending.is_empty() {
@@ -405,11 +462,11 @@ fn upsert_folders(
                 folders = next.len(),
                 "Exchange folders whose parents are unknown were left out"
             );
-            break;
+            return Ok(next.len());
         }
         pending = next;
     }
-    Ok(())
+    Ok(0)
 }
 
 /// The role a well-known Exchange folder name stands for.
@@ -564,7 +621,26 @@ async fn fetch_message(
             item_shape: ItemShape {
                 base_shape: BaseShape::IdOnly,
                 include_mime_content: Some(true),
-                additional_properties: None,
+                // The id-only shape carries the MIME content but none of the
+                // item's own fields, and every message would come in unread
+                // without them.
+                additional_properties: Some(vec![
+                    PathToElement::FieldURI {
+                        field_URI: "message:IsRead".to_string(),
+                    },
+                    PathToElement::FieldURI {
+                        field_URI: "message:IsDraft".to_string(),
+                    },
+                    PathToElement::FieldURI {
+                        field_URI: "item:DateTimeReceived".to_string(),
+                    },
+                    PathToElement::FieldURI {
+                        field_URI: "item:HasAttachments".to_string(),
+                    },
+                    PathToElement::FieldURI {
+                        field_URI: "item:Size".to_string(),
+                    },
+                ]),
             },
             item_ids: vec![BaseItemId::ItemId {
                 id: item_id.to_owned(),
@@ -577,7 +653,9 @@ async fn fetch_message(
         return Ok(false);
     };
     for item in message.items.inner {
-        let RealItem::Message(message) = item else {
+        // Meeting requests and the other message kinds carry a message too;
+        // keeping them is what lets their invitations reach the inbox.
+        let Some(message) = item.into_inner_message() else {
             continue;
         };
         let Some(mime) = message.mime_content else {
@@ -850,12 +928,27 @@ mod tests {
     fn a_folder_whose_parent_is_unknown_is_left_out() {
         let conn = testutil::conn();
         testutil::seed_account(&conn);
-        upsert_folders(&conn, 1, vec![entry("B1", "Orphan", Some("gone"))]).unwrap();
+        let left_out =
+            upsert_folders(&conn, 1, vec![entry("B1", "Orphan", Some("gone"))]).unwrap();
+        assert_eq!(left_out, 1);
         assert!(
             !repo::folders::list(&conn, Some(1))
                 .unwrap()
                 .iter()
                 .any(|folder| folder.path == "Orphan")
         );
+    }
+
+    #[test]
+    fn the_mailbox_root_is_not_a_parent() {
+        // Top-level folders name the mailbox root as their parent.
+        let root = top_level_parent(entry("A1", "Inbox", Some("ROOT")), Some("ROOT"));
+        assert_eq!(root.parent, None);
+        // A parent that is a real folder stays.
+        let child = top_level_parent(entry("A2", "2026", Some("A1")), Some("ROOT"));
+        assert_eq!(child.parent.as_deref(), Some("A1"));
+        // Without the root's id nothing is assumed.
+        let unknown = top_level_parent(entry("A3", "Inbox", Some("ROOT")), None);
+        assert_eq!(unknown.parent.as_deref(), Some("ROOT"));
     }
 }

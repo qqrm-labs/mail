@@ -287,6 +287,9 @@ async fn set_read(client: &EwsClient, item: &ItemRef, read: bool) -> Result<()> 
             is_read: Some(read),
             ..Message::default()
         },
+        // Marking mail read here must not let Exchange send a read receipt
+        // before the app asks for one.
+        Some(true),
     )
     .await
 }
@@ -307,6 +310,7 @@ async fn set_flag(client: &EwsClient, item: &ItemRef, status: FlagStatus) -> Res
             }),
             ..Message::default()
         },
+        None,
     )
     .await
 }
@@ -316,11 +320,13 @@ async fn update_item(
     item: &ItemRef,
     field_uri: PathToElement,
     message: Message,
+    suppress_read_receipts: Option<bool>,
 ) -> Result<()> {
     client
         .call(UpdateItem {
             message_disposition: MessageDisposition::SaveOnly,
             conflict_resolution: Some(ConflictResolution::AutoResolve),
+            suppress_read_receipts,
             item_changes: vec![ItemChange {
                 item_change: ItemChangeInner {
                     item_id: BaseItemId::ItemId {
@@ -362,7 +368,8 @@ async fn delete_item(client: &EwsClient, item: &ItemRef) -> Result<()> {
             delete_type: DeleteType::HardDelete,
             send_meeting_cancellations: None,
             affected_task_occurrences: None,
-            suppress_read_receipts: None,
+            // Deleting unread mail must not send its read receipt either.
+            suppress_read_receipts: Some(true),
             item_ids: vec![BaseItemId::ItemId {
                 id: item.id.clone(),
                 change_key: item.change_key.clone(),

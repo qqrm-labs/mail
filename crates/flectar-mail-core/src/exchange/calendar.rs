@@ -8,11 +8,13 @@
 
 use super::client::EwsClient;
 use crate::caldav::sync::Synced;
-use crate::events::NewEventInfo;
 use crate::calendar::{escape, fmt_utc, parse_ics, push_prop};
+use crate::events::NewEventInfo;
 use crate::db::{Db, repo};
 use crate::error::Result;
 use crate::models::now_ms;
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
 use ews::sync_folder_hierarchy::{Change as FolderChange, SyncFolderHierarchy};
 use ews::sync_folder_items::{Change as ItemChange, SyncFolderItems};
 use ews::{BaseFolderId, BaseShape, Folder, FolderShape, ItemShape, Message, RealItem};
@@ -122,7 +124,9 @@ async fn sync_calendar(
             .call(SyncFolderItems {
                 item_shape: ItemShape {
                     base_shape: BaseShape::Default,
-                    include_mime_content: Some(false),
+                    // The item's own calendar carries the series (RRULE,
+                    // exceptions) that the flat fields lose.
+                    include_mime_content: Some(true),
                     additional_properties: None,
                 },
                 sync_folder_id: BaseFolderId::FolderId {
@@ -155,16 +159,17 @@ async fn sync_calendar(
                     let tx = conn.transaction()?;
                     let mut fresh = Vec::new();
                     for item in added.iter().chain(&updated) {
-                        let RealItem::CalendarItem(item) = item else {
+                        let Some(message) = item.inner_message() else {
                             continue;
                         };
-                        let Some(ics) = ics_for(item) else {
+                        let Some(ics) = ics_of(message) else {
                             continue;
                         };
-                        let Some(href) = item.item_id.as_ref().map(|id| id.id.as_str()) else {
+                        let Some(href) = message.item_id.as_ref().map(|id| id.id.as_str())
+                        else {
                             continue;
                         };
-                        let etag = item
+                        let etag = message
                             .item_id
                             .as_ref()
                             .and_then(|id| id.change_key.as_deref())
@@ -178,6 +183,13 @@ async fn sync_calendar(
                         else {
                             continue;
                         };
+                        // An occurrence or exception of a series keeps the
+                        // series' UID: storing it would overwrite the master
+                        // row the local expander reads. The series itself
+                        // already carries its RRULE.
+                        if master.recurrence_id_ms.is_some() {
+                            continue;
+                        }
                         let inserted = repo::calendar::upsert_remote(
                             &tx, account_id, calendar_id, href, &etag, &ics, master,
                         )?;
@@ -212,6 +224,24 @@ async fn sync_calendar(
         }
     }
     Ok((changed, new_events))
+}
+
+/// The iCalendar of one Exchange calendar item: the item's own MIME
+/// calendar when the server sends it (a series keeps its RRULE and
+/// exceptions there), else what its flat fields describe.
+fn ics_of(message: &Message) -> Option<String> {
+    if let Some(mime) = &message.mime_content
+        && let Ok(raw) = BASE64_STANDARD.decode(mime.content.trim())
+    {
+        let parsed = crate::sync::ingest::parse_or_text(&raw);
+        if let Some(ics) = crate::sync::ingest::calendar_parts(&parsed)
+            .into_iter()
+            .find(|part| part.to_ascii_uppercase().contains("BEGIN:VEVENT"))
+        {
+            return Some(ics);
+        }
+    }
+    ics_for(message)
 }
 
 /// One Exchange calendar item as an iCalendar event, as much as EWS tells.
@@ -366,5 +396,31 @@ mod tests {
         assert_eq!(event.location.as_deref(), Some("Room 1"));
         assert_eq!(event.organizer.as_deref(), Some("ana@example.com"));
         assert_eq!(event.uid, "ews-AAA@better-mail");
+    }
+
+    #[test]
+    fn a_series_keeps_its_rrule_from_the_item_mime() {
+        // A recurring meeting's flat fields carry only one start; the
+        // series itself lives in the calendar part.
+        let calendar = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n\
+                        UID:series@example.com\r\nDTSTART:20261208T120000Z\r\n\
+                        DTEND:20261208T130000Z\r\nRRULE:FREQ=WEEKLY;COUNT=4\r\n\
+                        SUMMARY:Weekly sync\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let raw = format!(
+            "From: Ana <ana@example.com>\r\nTo: me@example.com\r\n\
+             Subject: Weekly sync\r\nMIME-Version: 1.0\r\n\
+             Content-Type: text/calendar; method=REQUEST; charset=UTF-8\r\n\
+             Content-Transfer-Encoding: 7bit\r\n\r\n{calendar}"
+        );
+        let message = Message {
+            mime_content: Some(ews::MimeContent {
+                character_set: None,
+                content: BASE64_STANDARD.encode(raw),
+            }),
+            ..Message::default()
+        };
+        let ics = ics_of(&message).unwrap();
+        assert!(ics.contains("RRULE:FREQ=WEEKLY"));
+        assert!(ics.contains("UID:series@example.com"));
     }
 }

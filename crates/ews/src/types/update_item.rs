@@ -35,6 +35,13 @@ pub struct UpdateItem {
     #[xml_struct(attribute)]
     pub conflict_resolution: Option<ConflictResolution>,
 
+    /// Whether the server suppresses the read receipts the update would
+    /// otherwise send.
+    ///
+    /// See <https://learn.microsoft.com/en-us/exchange/client-developer/web-service-reference/updateitem#suppressreadreceipts-attribute>
+    #[xml_struct(attribute)]
+    pub suppress_read_receipts: Option<bool>,
+
     /// A list of items and their corresponding updates.
     ///
     /// See <https://learn.microsoft.com/en-us/exchange/client-developer/web-service-reference/itemchanges>

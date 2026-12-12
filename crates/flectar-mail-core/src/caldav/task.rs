@@ -376,6 +376,7 @@ async fn sign_in(
             )
             .await?;
             let client = crate::exchange::client::EwsClient::connect(
+                crate::net::proxy::Owner::Account(cfg.account_id),
                 &crate::exchange::client::ews_url(&cfg.base_url),
                 &cfg.username,
                 &password,
