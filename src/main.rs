@@ -1,13 +1,13 @@
 mod account_controller;
 mod account_discovery;
 mod account_mail_preferences;
+#[cfg(test)]
+mod account_removal_tests;
 mod account_status;
 #[cfg(desktop)]
 pub mod agents;
 mod ai_features;
 mod app_icon;
-#[cfg(test)]
-mod account_removal_tests;
 mod app_runtime;
 mod attachment_controller;
 mod attachment_reminder;
@@ -118,14 +118,6 @@ mod reader_validation;
 mod reader_window;
 #[cfg(all(test, desktop))]
 mod reader_window_tests;
-#[cfg(test)]
-mod screenshot_email;
-#[cfg(test)]
-mod screenshot_frameless;
-#[cfg(test)]
-mod screenshot_fixture;
-#[cfg(test)]
-mod screenshot_traffic_lights;
 mod remote;
 mod renderer;
 mod renderer_input_controller;
@@ -134,6 +126,15 @@ mod rendering_report;
 mod retained_model;
 mod rich_compose;
 mod saved_searches;
+#[cfg(test)]
+mod screenshot_email;
+#[cfg(test)]
+mod screenshot_fixture;
+#[cfg(test)]
+mod screenshot_frameless;
+#[cfg(test)]
+mod screenshot_traffic_lights;
+mod sender_avatars;
 mod sender_picker;
 mod server_search;
 mod settings_controller;
@@ -223,6 +224,7 @@ use reader_host::{PerReader, ReaderHost, ReaderKey, ReaderRef};
 use renderer::{GpuEmailRenderer, RenderedEmail};
 use renderer_input_controller::register_renderer_input_callbacks;
 use rich_compose::{ComposeSelection, RichComposeDocument};
+use sender_avatars::SenderAvatars;
 use settings_controller::register_settings_preference_callbacks;
 use sidebar_model::{SidebarAnimation, SidebarModel, refresh_sidebar, refresh_sidebar_with_motion};
 use slint::{DataTransfer, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, VecModel};
@@ -510,7 +512,10 @@ struct MailListUpdate {
 
 enum MailListUpdateKind {
     Refresh,
-    Pagination { cursor: MailCursor, generation: u64 },
+    Pagination {
+        cursor: MailCursor,
+        generation: u64,
+    },
     /// The rows before the first one, which `first` is the cursor of.
     Earlier {
         first: MailCursor,
@@ -816,6 +821,8 @@ struct InboxState {
     favicon_pixel_sides: (u32, u32),
     favicon_generation: u64,
     favicon_tx: UiSender<FaviconUpdate>,
+    /// Contact photos for sender addresses, decoded and kept for the session.
+    sender_avatars: SenderAvatars,
     connected_accounts: Vec<Account>,
     /// How each account's checks are going, for its sidebar heading.
     account_activity: account_status::AccountActivity,
@@ -1075,7 +1082,9 @@ fn resolve_mail_move(
                 Some(StandardMailbox::Archive) => MailDropDestination::Folder(target.folder_id),
                 Some(StandardMailbox::Spam) => MailDropDestination::Action("spam"),
                 Some(StandardMailbox::Trash) => MailDropDestination::Action("trash"),
-                Some(StandardMailbox::Sent | StandardMailbox::Drafts | StandardMailbox::Starred) => {
+                Some(
+                    StandardMailbox::Sent | StandardMailbox::Drafts | StandardMailbox::Starred,
+                ) => {
                     return Err("this mailbox is not a drop destination".to_owned());
                 }
                 Some(StandardMailbox::Inbox) | None if target.folder_id >= 0 => {
@@ -1442,6 +1451,7 @@ impl InboxState {
             favicon_pixel_sides: (0, 0),
             favicon_generation: 0,
             favicon_tx,
+            sender_avatars: SenderAvatars::default(),
             connected_accounts: Vec::new(),
             account_activity: account_status::AccountActivity::default(),
             account_configs: Vec::new(),
@@ -2074,10 +2084,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
     // Match resources/com.flectar.mail.desktop so Wayland compositors and XDG
     // window managers can associate the native window with the installed icon.
-    #[cfg(all(
-        unix,
-        not(any(mobile, target_os = "macos"))
-    ))]
+    #[cfg(all(unix, not(any(mobile, target_os = "macos"))))]
     slint::set_xdg_app_id("com.flectar.mail")?;
 
     // Register the deterministic emoji face and the Han fallback before any
@@ -2168,12 +2175,17 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     }
     startup_metrics.schedule_rendered_frame(app.as_weak(), "first_frame");
     let favicon_wake = UiWake::new(app.as_weak(), |app| app.invoke_drain_favicon_updates());
+    let sender_avatar_wake = UiWake::new(app.as_weak(), |app| {
+        app.invoke_drain_sender_avatar_updates()
+    });
     let profile_avatar_wake = UiWake::new(app.as_weak(), |app| {
         app.invoke_drain_profile_avatar_updates()
     });
     let resource_wake = UiWake::new(app.as_weak(), |app| app.invoke_refresh_email_resources());
     let (favicon_raw_tx, favicon_rx) = bounded_ui_channel();
     let favicon_tx = UiSender::new(favicon_raw_tx, favicon_wake);
+    let (sender_avatar_raw_tx, sender_avatar_rx) = bounded_ui_channel();
+    let sender_avatar_tx = UiSender::new(sender_avatar_raw_tx, sender_avatar_wake);
     let (profile_avatar_raw_tx, profile_avatar_rx) = bounded_ui_channel();
     let profile_avatar_tx = UiSender::new(profile_avatar_raw_tx, profile_avatar_wake);
 
@@ -2203,6 +2215,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         false,
         warm_start_cache,
     );
+    initial_state.sender_avatars = SenderAvatars::new(sender_avatar_tx);
     // The first sidebar, and the cached one, show the mailboxes where they
     // were chosen.
     initial_state.sidebar_views = startup_presentation.sidebar_views.clone();
@@ -2645,6 +2658,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let contact_load_rx = Rc::new(RefCell::new(contact_load_rx));
     let contact_load_app = app.as_weak();
     let contact_load_state = Rc::clone(&contact_state);
+    let contact_load_inbox_state = Rc::clone(&state);
+    let contact_load_avatar_runtime = runtime.clone();
     let contact_load_loaded = Rc::clone(&contacts_loaded);
     let contact_load_loading = Rc::clone(&contacts_loading);
     let contact_load_generation_for_result = Rc::clone(&contact_load_generation);
@@ -2700,6 +2715,20 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         apply_contact_directory(&app, &contact_load_state);
                         app.set_contact_list_revision(
                             app.get_contact_list_revision().wrapping_add(1),
+                        );
+                    }
+                    // A new address book page may have changed a photo the
+                    // sender avatars were built from.
+                    if update.cursor.is_none()
+                        && contact_load_inbox_state
+                            .borrow_mut()
+                            .sender_avatars
+                            .invalidate()
+                    {
+                        refresh_rows_only(
+                            &app,
+                            &contact_load_inbox_state,
+                            &contact_load_avatar_runtime,
                         );
                     }
                 }
@@ -3008,16 +3037,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let contact_load_generation_for_save = Rc::clone(&contact_load_generation);
     let contacts_loading_for_save = Rc::clone(&contacts_loading);
     app.on_save_contact(
-        move |id,
-              name,
-              company,
-              job_title,
-              website,
-              birthday,
-              address,
-              notes,
-              tags,
-              favorite| {
+        move |id, name, company, job_title, website, birthday, address, notes, tags, favorite| {
             let Some(app) = app_weak.upgrade() else {
                 return;
             };
@@ -3027,9 +3047,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 .iter()
                 .find(|contact| contact.id == i64::from(id))
                 .cloned();
-            let promoting_suggestion = previous
-                .as_ref()
-                .is_some_and(|contact| !contact.is_managed);
+            let promoting_suggestion = previous.as_ref().is_some_and(|contact| !contact.is_managed);
             let new_contact_accounts = contacts_for_save
                 .borrow()
                 .scope
@@ -4847,6 +4865,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             {
                 app.invoke_load_contacts();
             }
+            // Sender avatars come from the address book, so new contact
+            // photos show in the mail view too.
+            if mail_update_state.borrow_mut().sender_avatars.invalidate() {
+                refresh_rows_only(&app, &mail_update_state, &mail_update_runtime);
+            }
         }
         if let Some(app) = mail_update_app.upgrade() {
             device_sync_for_core_updates.apply(
@@ -5111,6 +5134,70 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 refresh_rows_only(&app, &favicon_state, &favicon_runtime);
             }
         }
+    });
+
+    // Contact photos are local, so they load whether or not remote images are
+    // allowed. A result from an older raster size or a changed address book is
+    // dropped by the cache.
+    let sender_avatar_rx = Rc::new(RefCell::new(sender_avatar_rx));
+    let sender_avatar_state = Rc::clone(&state);
+    let sender_avatar_runtime = runtime.clone();
+    let sender_avatar_app = app.as_weak();
+    // The retry deadline a timer is already waiting for, so repeated drains do
+    // not stack timers.
+    let sender_avatar_retry = Rc::new(RefCell::new(None::<Instant>));
+    let retry_for_drain = Rc::clone(&sender_avatar_retry);
+    app.on_drain_sender_avatar_updates(move || {
+        // An accepted answer refreshes the rows even when it brought no photo:
+        // the refresh starts the next address, so a run of photo-less senders
+        // cannot stall the queue.
+        let mut accepted = false;
+        loop {
+            let update = match sender_avatar_rx.borrow_mut().try_recv() {
+                Ok(update) => update,
+                Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
+            };
+            if sender_avatar_state
+                .borrow_mut()
+                .sender_avatars
+                .apply(update)
+            {
+                accepted = true;
+            }
+        }
+        let Some(app) = sender_avatar_app.upgrade() else {
+            return;
+        };
+        if accepted {
+            refresh_rows_only(&app, &sender_avatar_state, &sender_avatar_runtime);
+        }
+        // A failed load waits for its backoff; wake up when it is over rather
+        // than only at the next unrelated refresh.
+        let next = sender_avatar_state.borrow().sender_avatars.next_retry();
+        {
+            let mut scheduled = retry_for_drain.borrow_mut();
+            if *scheduled == next {
+                return;
+            }
+            *scheduled = next;
+        }
+        let Some(retry_at) = next else {
+            return;
+        };
+        let delay = retry_at
+            .saturating_duration_since(Instant::now())
+            .saturating_add(Duration::from_millis(100));
+        let retry_app = sender_avatar_app.clone();
+        let retry_state = Rc::downgrade(&sender_avatar_state);
+        let retry_runtime = sender_avatar_runtime.clone();
+        let retry_scheduled = Rc::clone(&retry_for_drain);
+        Timer::single_shot(delay, move || {
+            *retry_scheduled.borrow_mut() = None;
+            let (Some(app), Some(state)) = (retry_app.upgrade(), retry_state.upgrade()) else {
+                return;
+            };
+            refresh_rows_only(&app, &state, &retry_runtime);
+        });
     });
 
     // OAuth profile photos are first-party account identity, so they are kept
@@ -5724,9 +5811,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     calendar
                         .sources
                         .retain(|source| source.account_id != account_id);
-                    calendar
-                        .accounts
-                        .retain(|account| account.id != account_id);
+                    calendar.accounts.retain(|account| account.id != account_id);
                 }
             }
             if let Some(snapshot) = update.accounts.filter(|snapshot| {
@@ -5802,7 +5887,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 app.set_smtp_username("".into());
                 app.set_smtp_password("".into());
             }
-            if let Some(removal) = update.account_removal.as_mut().filter(|removal| removal.removed) {
+            if let Some(removal) = update
+                .account_removal
+                .as_mut()
+                .filter(|removal| removal.removed)
+            {
                 let current_page = {
                     let mut state = ui_task_state.borrow_mut();
                     if let Some(metadata) = removal.metadata.take().filter(|_| state.has_mail()) {
@@ -6406,7 +6495,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             return;
         };
         let Some(core) = state_for_sent_copy_policy.borrow().core.clone() else {
-            app.set_sync_status(UiMessage::plain("Sent copy settings require local mail data."));
+            app.set_sync_status(UiMessage::plain(
+                "Sent copy settings require local mail data.",
+            ));
             return;
         };
         let account_id = i64::from(account_id);
@@ -6415,9 +6506,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let updates = ui_task_tx_for_sent_copy_policy.clone();
         runtime_for_sent_copy_policy.spawn(async move {
             let message = match core.set_account_sent_copy_policy(account_id, &value).await {
-                Ok(_) => {
-                    UiMessage::plain("Sent copy settings updated.")
-                }
+                Ok(_) => UiMessage::plain("Sent copy settings updated."),
                 Err(error) => UiMessage::detail("Could not update Sent copy settings: {}", error),
             };
             // Reload on both success and failure so the selector always shows
@@ -6776,7 +6865,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 let Some(state) = state.upgrade() else {
                     return;
                 };
-                if state.borrow_mut().mail_groups.finish_transition(&key, generation)
+                if state
+                    .borrow_mut()
+                    .mail_groups
+                    .finish_transition(&key, generation)
                     && let Some(app) = app_weak.upgrade()
                 {
                     refresh_rows_only(&app, &state, &runtime);
@@ -6909,15 +7001,25 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let app_weak = app.as_weak();
     let state_for_empty_trash = Rc::clone(&state);
     app.on_empty_trash(move |requested_account_id| {
-        let Some(app) = app_weak.upgrade() else { return; };
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
         let request = {
             let state = state_for_empty_trash.borrow();
-            if !state.using_core { return; }
+            if !state.using_core {
+                return;
+            }
             // A negative id empties the trash currently shown.
             let account_id = match (requested_account_id, state.scope) {
                 (0, _) | (..0, Scope::Unified(StandardMailbox::Trash)) => None,
                 (1.., _) => Some(i64::from(requested_account_id)),
-                (_, Scope::Account { account_id, mailbox: StandardMailbox::Trash }) => Some(account_id),
+                (
+                    _,
+                    Scope::Account {
+                        account_id,
+                        mailbox: StandardMailbox::Trash,
+                    },
+                ) => Some(account_id),
                 _ => return,
             };
             // Every account's trash means every shown account's while a
@@ -7138,7 +7240,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     });
 
     register_settings_preference_callbacks(&app, &state, &runtime);
-    settings_controller::register_update_callbacks(&app, &state, &runtime, &platform.paths.cache_dir);
+    settings_controller::register_update_callbacks(
+        &app,
+        &state,
+        &runtime,
+        &platform.paths.cache_dir,
+    );
     #[cfg(desktop)]
     agents::register_settings(&app, &state, &runtime);
 
@@ -8993,7 +9100,11 @@ mod tests {
         let filtered = filtered_messages(&messages, scope, "calendar", "All mail", None);
 
         assert_eq!(filtered.len(), 2);
-        assert!(filtered.iter().all(|email| email.sender == "Google Calendar"));
+        assert!(
+            filtered
+                .iter()
+                .all(|email| email.sender == "Google Calendar")
+        );
     }
 
     #[test]

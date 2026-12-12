@@ -299,6 +299,9 @@ component ThreadMessageHeader inherits Rectangle {
     in property <int> avatar-tone: 0;
     in property <image> favicon;
     in property <bool> has-favicon: false;
+    // The saved contact's photo, shown in place of the brand icon.
+    in property <image> avatar;
+    in property <bool> has-avatar: false;
     in property <string> preview;
     in property <string> time;
     in property <string> to;
@@ -363,14 +366,14 @@ component ThreadMessageHeader inherits Rectangle {
         x: 16px;
         y: (parent.height - self.height) / 2;
         size: 38px;
-        source: root.favicon;
-        has-source: root.has-favicon;
+        source: root.has-avatar ? root.avatar : root.favicon;
+        has-source: root.has-avatar || root.has-favicon;
         fallback: root.initials;
         color-tone: root.avatar-tone;
-        image-fit: contain;
+        image-fit: root.has-avatar ? cover : contain;
         background-color: root.control-bg;
         foreground-color: root.secondary-text;
-        avatar-border-width: root.has-favicon ? 1px : 0px;
+        avatar-border-width: root.has-avatar ? 0px : (root.has-favicon ? 1px : 0px);
         avatar-border-color: root.border;
     }
 
@@ -534,6 +537,8 @@ export component MailReadingPane inherits FocusScope {
     in property <int> selected_avatar_tone: 0;
     in property <image> selected_favicon;
     in property <bool> selected_has_favicon: false;
+    in property <image> selected_avatar;
+    in property <bool> selected_has_avatar: false;
     in property <string> selected_plain_text: "";
     in property <string> selected_source: "";
     in property <string> selected_text: "";
@@ -1647,6 +1652,8 @@ export component MailReadingPane inherits FocusScope {
                                     avatar-tone: root.selected_avatar_tone;
                                     favicon: root.selected_favicon;
                                     has-favicon: root.selected_has_favicon;
+                                    avatar: root.selected_avatar;
+                                    has-avatar: root.selected_has_avatar;
                                     preview: root.selected_plain_text;
                                     time: root.selected_time;
                                     to: root.selected_to;
@@ -1678,6 +1685,8 @@ export component MailReadingPane inherits FocusScope {
                                     avatar-tone: row.avatar_tone;
                                     favicon: root.compact ? row.favicon_small : row.favicon;
                                     has-favicon: row.has_favicon;
+                                    avatar: root.compact ? row.avatar_small : row.avatar;
+                                    has-avatar: row.has_avatar;
                                     preview: row.preview;
                                     time: row.time;
                                     to: row.to;

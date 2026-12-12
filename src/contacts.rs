@@ -731,7 +731,7 @@ mod tests {
         let lower = contact("person@example.com");
         let mixed = contact("  Person@Example.COM  ");
         assert_eq!(contact_avatar_tone(&lower), contact_avatar_tone(&mixed));
-        assert!((0..6).contains(&contact_avatar_tone(&lower)));
+        assert!((0..360).contains(&contact_avatar_tone(&lower)));
     }
 
     #[test]

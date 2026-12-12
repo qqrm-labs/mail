@@ -31,7 +31,7 @@ impl EwsClient {
     ///
     /// `username` may be `DOMAIN\user`, `user@domain`, or a bare user name.
     pub async fn connect(url: &str, username: &str, password: &str) -> Result<Self> {
-        let http = reqwest::Client::builder()
+        let http = crate::net::tls::client_builder()
             .cookie_store(true)
             .timeout(REQUEST_TIMEOUT)
             .build()

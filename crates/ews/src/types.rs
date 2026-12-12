@@ -19,6 +19,7 @@ pub mod empty_folder;
 pub mod find_item;
 pub mod get_folder;
 pub mod get_item;
+pub mod get_user_photo;
 pub mod mark_all_read;
 pub mod mark_as_junk;
 pub mod move_folder;
