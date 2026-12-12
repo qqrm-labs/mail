@@ -322,6 +322,10 @@ enum Session {
     },
     /// Microsoft Graph.
     Graph { token: String },
+    /// Exchange Web Services.
+    Ews {
+        client: crate::exchange::client::EwsClient,
+    },
 }
 
 async fn sign_in(
@@ -362,6 +366,22 @@ async fn sign_in(
                 )
                 .await?;
             Ok(Session::Graph { token })
+        }
+        CalendarConnectionKind::Ews => {
+            // The Exchange account's own mail password signs in to EWS.
+            let password = credentials::load_async(
+                credentials.clone(),
+                cfg.account_id,
+                Slot::Password,
+            )
+            .await?;
+            let client = crate::exchange::client::EwsClient::connect(
+                &crate::exchange::client::ews_url(&cfg.base_url),
+                &cfg.username,
+                &password,
+            )
+            .await?;
+            Ok(Session::Ews { client })
         }
     }
 }
@@ -661,7 +681,7 @@ impl Cycle<'_> {
             .iter()
             .filter_map(|(cfg, session, _)| match session {
                 Session::Graph { token } => Some((cfg.id, token.as_str())),
-                Session::Dav { .. } => None,
+                Session::Dav { .. } | Session::Ews { .. } => None,
             })
             .collect();
         if !outlook.is_empty() {
@@ -883,6 +903,9 @@ impl Cycle<'_> {
                 )
                 .await
             }
+            Session::Ews { .. } => Err(CoreError::Other(
+                "answering invitations over Exchange is not supported yet".into(),
+            )),
         }
     }
 
@@ -962,6 +985,8 @@ impl Cycle<'_> {
             } => {
                 super::push::put_reminders(self.db, transport, &row, &calendar, &minutes).await?;
             }
+            // Writing reminders back to Exchange is not supported yet.
+            Session::Ews { .. } => return Ok(false),
         }
         let outlook = matches!(session, Session::Graph { .. });
         self.db
@@ -1032,6 +1057,8 @@ impl Cycle<'_> {
                 google_token: Some(_),
                 ..
             } => return Ok(false),
+            // Exchange keeps its own reminder and the dismissal stays here.
+            Session::Ews { .. } => return Ok(false),
             Session::Dav {
                 transport,
                 google_token: None,
@@ -1108,6 +1135,8 @@ impl Cycle<'_> {
                 super::push::put_occurrence(self.db, transport, &row, &calendar, &queued).await
             }
             Session::Graph { .. } => Ok(false),
+            // Writing events back to Exchange is not supported yet.
+            Session::Ews { .. } => Ok(false),
         }
     }
 
@@ -1162,6 +1191,10 @@ impl Cycle<'_> {
             Session::Graph { token } => Ok((
                 crate::graphcal::sync_connection(self.db, token, cfg.account_id, cfg.id, pushes)
                     .await?,
+                false,
+            )),
+            Session::Ews { client } => Ok((
+                crate::exchange::calendar::sync_connection(self.db, client, cfg).await?,
                 false,
             )),
         }

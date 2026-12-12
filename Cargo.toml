@@ -1,6 +1,6 @@
 [workspace]
 members = ["crates/flectar-mail-core", "crates/flectar-spell", "crates/renderer-probe"]
-exclude = ["crates/blitz-dom", "crates/blitz-paint", "crates/fontique", "crates/i-slint-backend-android-activity", "crates/i-slint-backend-winit", "crates/i-slint-core", "crates/i-slint-renderer-software", "crates/jmap-client", "crates/smithay-clipboard", "crates/spellbook", "crates/vello"]
+exclude = ["crates/ews", "crates/blitz-dom", "crates/blitz-paint", "crates/fontique", "crates/i-slint-backend-android-activity", "crates/i-slint-backend-winit", "crates/i-slint-core", "crates/i-slint-renderer-software", "crates/jmap-client", "crates/smithay-clipboard", "crates/spellbook", "crates/vello"]
 resolver = "3"
 
 [workspace.dependencies]
@@ -35,11 +35,13 @@ vello = { path = "crates/vello" }
 # jmap-client makes its own HTTP clients, which can't take the app's proxy and
 # TLS settings; see patches/jmap-client/README.md.
 jmap-client = { path = "crates/jmap-client" }
+# Calendar items need Start, End and the organizer, which ews 0.1.2 does not model yet.
+ews = { path = "crates/ews" }
 
 [package]
 name = "flectar-mail"
 version = "0.1.0-beta.1"
-description = "A native email client built with Rust, Slint, and Blitz"
+description = "Better Mail - a native email client built with Rust, Slint, and Blitz"
 license = "AGPL-3.0-only"
 repository = "https://github.com/flectar/mail"
 homepage = "https://flectar.com"
@@ -53,7 +55,7 @@ autobins = false
 path = "src/lib.rs"
 
 [[bin]]
-name = "flectar-mail"
+name = "better-mail"
 path = "src/desktop.rs"
 
 [features]
@@ -131,7 +133,7 @@ image = { version = "0.25", default-features = false, features = ["gif", "ico", 
 # them in the composer (src/photo_shrink.rs).
 jpeg-decoder = { version = "0.3.2", default-features = false }
 keyboard-types = "0.8"
-# Flectar Mail Sync's pairing QR codes, drawn by the app itself.
+# Better Mail Sync's pairing QR codes, drawn by the app itself.
 qrcode = { version = "0.14", default-features = false }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2"] }
 # Compares release versions for update notices (src/updates.rs).
@@ -331,6 +333,9 @@ i-slint-core = { version = "=1.19.0", default-features = false }
 tokio = { version = "1", features = ["macros", "test-util"] }
 # src/platform/web_authentication.rs, which only iOS builds otherwise.
 async-trait = "0.1"
+# The ignored reader benchmarks in src/renderer.rs, run with
+# `cargo test --lib benchmark_ -- --ignored --nocapture`.
+criterion = { version = "0.8", default-features = false, features = ["rayon"] }
 
 [build-dependencies]
 cc = "1"
@@ -354,6 +359,14 @@ strip = "symbols"
 # smaller and less memory-hungry.
 [profile.dev]
 debug = 1
+opt-level = 1
+
+# Keep the app itself debuggable, but compile its dependencies optimized:
+# HTML parsing and layout (Blitz), text shaping and Slint painting are far too
+# slow at opt-level 0 for an interactive client. The app crate stays at the
+# dev default so its own code still steps cleanly in a debugger.
+[profile.dev.package."*"]
+opt-level = 2
 
 [profile.test]
 debug = 1

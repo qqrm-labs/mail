@@ -379,7 +379,7 @@ impl crate::Core {
                 MailProtocol::Imap => self.fetch_from_imap(run, source).await?,
                 MailProtocol::Jmap => self.fetch_from_jmap(run, source).await?,
                 MailProtocol::Gmail => self.fetch_from_gmail(run, source).await?,
-                MailProtocol::Pop3 | MailProtocol::Local => {
+                MailProtocol::Pop3 | MailProtocol::Ews | MailProtocol::Local => {
                     return Err(CoreError::NotFound("the message's original".into()));
                 }
             },
@@ -537,6 +537,9 @@ impl crate::Core {
                     transfer.received_at,
                 )
                 .await?),
+            MailProtocol::Ews => Err(CoreError::Other(
+                "filing mail into an Exchange account is not supported yet".into(),
+            )),
             MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Gmail => {
                 match self
                     .upload_to_folder(
@@ -654,6 +657,10 @@ impl crate::Core {
             MailProtocol::Pop3 | MailProtocol::Local => {
                 sync::finish_permanent_delete(&self.sync_ctx(), Some(message_id)).await
             }
+            MailProtocol::Ews => Err(CoreError::Other(
+                "removing a transferred message from an Exchange account is not supported yet"
+                    .into(),
+            )),
         }
     }
 

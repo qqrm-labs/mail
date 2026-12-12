@@ -349,6 +349,27 @@ pub(super) fn select_message(
     runtime: &tokio::runtime::Handle,
     id: i32,
 ) -> Result<(), String> {
+    select_message_with_chrome(app, state, runtime, id, true)
+}
+
+/// Selecting a row in the list changes nothing the sidebar or the list title
+/// show, so the click path leaves those models alone.
+pub(super) fn select_message_fast(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+    id: i32,
+) -> Result<(), String> {
+    select_message_with_chrome(app, state, runtime, id, false)
+}
+
+fn select_message_with_chrome(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+    id: i32,
+    refresh_chrome: bool,
+) -> Result<(), String> {
     {
         let mut state = state.borrow_mut();
         let Some(date_ms) = state.messages.iter().find(|row| row.id == id).map(|row| row.date_ms) else {
@@ -367,7 +388,11 @@ pub(super) fn select_message(
         state.selected_id = Some(id);
         state.preview_closed = false;
     }
-    render_current(app, state, runtime)
+    if refresh_chrome {
+        render_current(app, state, runtime)
+    } else {
+        render_selection(app, state, runtime)
+    }
 }
 
 /// The next surviving row below `removed_id` in the previous list order, or
@@ -410,6 +435,34 @@ pub(super) fn render_current(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
     runtime: &tokio::runtime::Handle,
+) -> Result<(), String> {
+    render_current_with_chrome(app, state, runtime, true)
+}
+
+/// The projection for a plain selection change. Selecting a message cannot
+/// change the sidebar, the saved searches, the server-search row or the list
+/// title, so their models are left as they are instead of rebuilt on every
+/// click.
+pub(super) fn render_selection(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+) -> Result<(), String> {
+    render_current_with_chrome(app, state, runtime, false)
+}
+
+/// Whether opening a list shows its first row by itself. A folder or a label
+/// holds mail rules filed away, often already read; it opens only when the
+/// reader picks a row. Inbox-like lists keep opening their first message.
+fn opens_first_row(scope: Scope) -> bool {
+    !matches!(scope, Scope::Folder(_) | Scope::Label { .. })
+}
+
+fn render_current_with_chrome(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+    refresh_chrome: bool,
 ) -> Result<(), String> {
     if app.get_active_view() != "mail" {
         let mut state = state.borrow_mut();
@@ -476,7 +529,13 @@ pub(super) fn render_current(
             state
                 .selected_id
                 .filter(|id| visible.iter().any(|email| email.id == *id))
-                .or_else(|| visible.first().map(|email| email.id))
+                .or_else(|| {
+                    if opens_first_row(state.scope) {
+                        visible.first().map(|email| email.id)
+                    } else {
+                        None
+                    }
+                })
         };
         (
             state.scope,
@@ -596,12 +655,16 @@ pub(super) fn render_current(
         mail_list_entry_key,
         same_mail_list_entry,
     );
-    server_search::show(app, &state.borrow());
+    if refresh_chrome {
+        server_search::show(app, &state.borrow());
+    }
     app.set_mail_selection_count(checked_ids.len() as i32);
-    refresh_sidebar(state);
-    saved_searches::show(app, &state.borrow());
-    let title = list_title(&state.borrow());
-    show_list_title(app, &title);
+    if refresh_chrome {
+        refresh_sidebar(state);
+        saved_searches::show(app, &state.borrow());
+        let title = list_title(&state.borrow());
+        show_list_title(app, &title);
+    }
     app.set_mail_spans_accounts(state.borrow().view_spans_accounts());
     app.set_trash_view(is_trash_scope(scope));
     app.global::<SnoozeUi>().set_view(scope == Scope::Snoozed);
@@ -822,7 +885,7 @@ pub(super) fn select_thread_message(
     app.global::<ReaderUi>().set_source_mode(false);
     crate::message_source::hide(&ReaderRef::main(app));
     app.global::<ReaderUi>().set_rendering_info_open(false);
-    render_current(app, state, runtime)
+    render_selection(app, state, runtime)
 }
 
 /// The rows of a conversation. `kept` gives each row's message kept open, if
@@ -1444,7 +1507,13 @@ pub(super) fn refresh_rows_only(
             state
                 .selected_id
                 .filter(|id| visible.iter().any(|email| email.id == *id))
-                .or_else(|| visible.first().map(|email| email.id))
+                .or_else(|| {
+                    if opens_first_row(state.scope) {
+                        visible.first().map(|email| email.id)
+                    } else {
+                        None
+                    }
+                })
         };
         let visible_ids = visible.iter().map(|message| message.id).collect::<HashSet<_>>();
         let checked_ids = state

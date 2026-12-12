@@ -34,7 +34,7 @@ use semantics::*;
 use slint::wgpu_30::wgpu;
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     rc::Rc,
     sync::{
         Arc, LazyLock,
@@ -58,6 +58,13 @@ const EMAIL_SURFACE_BOTTOM_PAD: f32 = 12.0;
 /// of overscan above and below the viewport keeps short scrolls ready to draw.
 const EMAIL_TILE_HEIGHT: f32 = 512.0;
 const EMAIL_TILE_OVERSCAN: u32 = 1;
+/// Messages kept ready behind the open one, and the source bytes they may
+/// hold together. A parsed document keeps several times its markup, decodes
+/// its images and paints tiles, so the byte budget is what bounds memory;
+/// the count only keeps the list small. Ordinary mail is tens of kilobytes,
+/// so a reader who moves back and forth stays inside the budget.
+const MAX_RETAINED_MESSAGES: usize = 4;
+const MAX_RETAINED_SOURCE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_EMAIL_SURFACE_HEIGHT: f32 = 100_000.0;
 const LIMITED_SURFACE: &str =
     "Large message surface limited. Reader or plain text view contains the complete text.";
@@ -139,6 +146,9 @@ pub struct PreparedEmail {
     document: HtmlDocument,
     appearance: AppearanceDocument,
     paint_cache: PaintCache,
+    /// Bytes of the markup it was prepared from, the weight it is kept under
+    /// when the reader goes to another message and may come back.
+    source_bytes: usize,
     #[cfg(any(feature = "gpu-renderer", test))]
     node_count: usize,
     pub links: Vec<EmailLink>,
@@ -154,6 +164,26 @@ impl Drop for PreparedEmail {
             abort.abort();
         }
     }
+}
+
+/// How a kept message was last shown: the viewport it was fitted to and the
+/// layout size it was painted at.
+#[derive(Clone, Copy, Default)]
+struct RetainedView {
+    fit: Option<(u32, u32)>,
+    size: Option<(u32, u32, u32, u32, u32)>,
+}
+
+/// One message kept behind the open one, with the source bytes it was made
+/// from as its weight in the cache.
+struct RetainedEmail {
+    key: (u64, bool),
+    source_bytes: usize,
+    /// Where it was shown, and in which colors, so coming back does not lay
+    /// it out again when nothing changed.
+    view: RetainedView,
+    appearance: EmailAppearance,
+    email: PreparedEmail,
 }
 
 #[derive(Clone)]
@@ -215,11 +245,21 @@ pub struct GpuEmailRenderer {
     /// The backend's `device_generation` when `tiles` were painted.
     tiles_generation: u64,
     email: Option<PreparedEmail>,
+    /// Messages kept ready behind the open one, most recently used first, so
+    /// going back to one of them skips parsing, style resolution and layout.
+    /// Bounded by [`MAX_RETAINED_MESSAGES`] and [`MAX_RETAINED_SOURCE_BYTES`].
+    retained: VecDeque<RetainedEmail>,
+    /// Where the message last taken from the cache was shown, waiting for
+    /// [`Self::restore_taken_view`] after it is shown again.
+    taken_view: Option<RetainedView>,
     last_size: Option<(u32, u32, u32, u32, u32)>,
     dirty: bool,
     paint_dirty: bool,
     painted_marks: PaintedMarks,
     tile_work_limit: usize,
+    /// Paint only the tiles the viewport shows, leaving the overscan for a
+    /// later event-loop turn.
+    paint_visible_only: bool,
     pub preparation_viewport: (u32, u32, f32),
     appearance: EmailAppearance,
     pub loaded_key: Option<(u64, bool)>,
@@ -278,11 +318,14 @@ impl GpuEmailRenderer {
             backend,
             tiles_generation,
             email: None,
+            retained: VecDeque::new(),
+            taken_view: None,
             last_size: None,
             dirty: false,
             paint_dirty: false,
             painted_marks: PaintedMarks::default(),
             tile_work_limit: usize::MAX,
+            paint_visible_only: false,
             preparation_viewport: (INITIAL_WIDTH, INITIAL_HEIGHT, 1.0),
             appearance: EmailAppearance::default(),
             loaded_key: None,
@@ -572,6 +615,9 @@ impl GpuEmailRenderer {
         backend.suspended = suspended;
         if suspended {
             self.tiles.clear();
+            // Nothing can go back to a kept message while the window is in
+            // the tray, so their documents are let go of.
+            self.retained.clear();
             backend.cpu_painter = None;
             if let Some(email) = self.email.as_mut() {
                 email.paint_cache.clear();
@@ -586,19 +632,17 @@ impl GpuEmailRenderer {
         self.dirty = self.email.is_some();
     }
 
-    pub fn clear(&mut self) {
+    /// The view state that belongs to the open document: pointers, selection,
+    /// find results and painted tiles. The document itself is left to the
+    /// caller, which drops it or keeps it for going back to.
+    fn reset_view(&mut self) {
         // A document replacement is not a graphics-device teardown. Keep the
         // Vello pipeline and its shared Slint WGPU device alive across message
         // switches; rebuilding it for every click can fail under transient
         // driver pressure. RenderingTeardown and an actual device mismatch
         // still call `teardown_gpu()` explicitly.
         self.active_document.store(usize::MAX, Ordering::Release);
-        self.email = None;
         self.resource_priorities
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
-        self.resources
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clear();
@@ -622,6 +666,106 @@ impl GpuEmailRenderer {
         self.activation = None;
         self.click_count = 0;
         self.last_pointer_down = None;
+    }
+
+    pub fn clear(&mut self) {
+        self.reset_view();
+        self.email = None;
+        self.retained.clear();
+        self.taken_view = None;
+        self.resources
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+
+    /// Keep the open message ready for going back to it, as the most recently
+    /// used one, and drop the least recently used beyond the bounds. Returns
+    /// whether a message was kept.
+    pub fn retain_current(&mut self) -> bool {
+        let Some(key) = self.loaded_key else {
+            return false;
+        };
+        let Some(email) = self.email.take() else {
+            return false;
+        };
+        let source_bytes = email.source_bytes;
+        let view = RetainedView {
+            fit: self.fit_viewport,
+            size: self.last_size,
+        };
+        let appearance = self.appearance;
+        self.reset_view();
+        // A newer copy of the same message replaces the old one.
+        self.retained.retain(|kept| kept.key != key);
+        self.retained.push_front(RetainedEmail {
+            key,
+            source_bytes,
+            view,
+            appearance,
+            email,
+        });
+        self.trim_retained();
+        // The kept documents stay alive, so their resource entries do too.
+        // An evicted document's entries go with it.
+        let kept = self
+            .retained
+            .iter()
+            .map(|kept| kept.email.document.id())
+            .collect::<Vec<_>>();
+        self.resources
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|(id, _), _| kept.contains(id));
+        true
+    }
+
+    /// Drop the least recently used messages beyond the count or the byte
+    /// budget. The newest one is dropped too when it alone is over budget.
+    fn trim_retained(&mut self) {
+        while self.retained.len() > MAX_RETAINED_MESSAGES {
+            self.retained.pop_back();
+        }
+        let mut total: usize = self.retained.iter().map(|kept| kept.source_bytes).sum();
+        while total > MAX_RETAINED_SOURCE_BYTES {
+            let Some(dropped) = self.retained.pop_back() else {
+                break;
+            };
+            total -= dropped.source_bytes;
+        }
+    }
+
+    /// The message kept for `key`, ready to be shown again without parsing,
+    /// style resolution or layout.
+    pub fn take_retained(&mut self, key: (u64, bool)) -> Option<PreparedEmail> {
+        let index = self.retained.iter().position(|kept| kept.key == key)?;
+        let kept = self.retained.remove(index)?;
+        // Coming back in another theme needs a fresh layout.
+        self.taken_view = (kept.appearance == self.appearance).then_some(kept.view);
+        Some(kept.email)
+    }
+
+    /// After a message taken from the cache is shown again: keep the layout
+    /// it already has when the viewport it was shown at is still the one on
+    /// screen.
+    pub fn restore_taken_view(&mut self) {
+        let Some(view) = self.taken_view.take() else {
+            return;
+        };
+        self.last_size = view.size;
+        if self.auto_fit && !self.dirty {
+            self.fit_viewport = view.fit;
+        }
+    }
+
+    /// Prepare for showing `key`: the open message is kept for next time, and
+    /// the message kept for `key`, if any, comes back ready to be shown.
+    pub fn switch_to(&mut self, key: (u64, bool)) -> Option<PreparedEmail> {
+        // Take before keeping, so the message going back to isn't the one the
+        // keep would evict first.
+        let kept = self.take_retained(key);
+        self.retain_current();
+        kept.or_else(|| self.take_retained(key))
     }
 
     #[cfg(feature = "gpu-renderer")]
@@ -713,6 +857,9 @@ impl GpuEmailRenderer {
         if let Some(email) = self.email.as_mut() {
             email.paint_cache.clear();
         }
+        // Under memory pressure the messages kept for going back give way
+        // first: they are a speed-up, not something the reader needs.
+        self.retained.clear();
         self.tiles.len() != before
     }
 
@@ -1075,6 +1222,21 @@ impl GpuEmailRenderer {
         result
     }
 
+    /// Paint the tiles the viewport shows and leave the overscan for the
+    /// following event-loop turns ([`Self::render_cpu_scroll_step`]), so
+    /// opening a message does not wait for pixels below the fold.
+    pub fn render_cpu_visible(
+        &mut self,
+        width: u32,
+        height: u32,
+        scale: f32,
+    ) -> Result<Option<RenderedEmail>, String> {
+        self.paint_visible_only = true;
+        let result = self.render_cpu_if_needed(width, height, scale);
+        self.paint_visible_only = false;
+        result
+    }
+
     fn render_cpu_inner(
         &mut self,
         logical_width: u32,
@@ -1160,6 +1322,14 @@ impl GpuEmailRenderer {
         );
         self.tiles
             .retain(|index, _| wanted.clone().any(|wanted| wanted == *index));
+        // The tiles the viewport itself shows, without the overscan.
+        let visible = desired_tile_range(
+            self.visible_scroll_y,
+            self.visible_height.min(logical_height.max(1) as f32),
+            self.content_height,
+            self.tile_height,
+            0,
+        );
         let mut ordered: Vec<_> = wanted.clone().collect();
         let top = self.visible_scroll_y;
         let bottom = top + self.visible_height.min(logical_height as f32);
@@ -1176,6 +1346,10 @@ impl GpuEmailRenderer {
                 continue;
             }
             if rendered >= self.tile_work_limit {
+                break;
+            }
+            // Visible tiles come first, so this leaves only the overscan.
+            if self.paint_visible_only && !visible.contains(&index) {
                 break;
             }
             let tile = render_cpu_tile_cached(
@@ -2309,6 +2483,7 @@ fn prepare_email_html_at_with_font_ctx(
         document,
         appearance,
         paint_cache: PaintCache::default(),
+        source_bytes: html.len(),
         #[cfg(any(feature = "gpu-renderer", test))]
         node_count: count,
         links,
@@ -2536,8 +2711,9 @@ fn painted_point(document: &HtmlDocument, mut id: NodeId, mut x: f32, mut y: f32
 #[cfg(test)]
 mod tests {
     use super::{
-        GpuEmailRenderer, InputModifiers, VelloCpuImageRenderer, flatten_over_canvas, paint_scene,
-        prepare_email_html, render_prepared_cpu, render_to_buffer,
+        GpuEmailRenderer, InputModifiers, MAX_RETAINED_MESSAGES, MAX_RETAINED_SOURCE_BYTES,
+        VelloCpuImageRenderer, flatten_over_canvas, paint_scene, prepare_email_html,
+        render_prepared_cpu, render_to_buffer,
     };
     use crate::mail::fixtures;
 
@@ -2733,6 +2909,201 @@ mod tests {
             .unwrap()
             .expect("compatibility mode should produce a frame");
         assert!(frame.tiles.len() <= 3, "the tile cache must remain bounded");
+    }
+
+    #[test]
+    fn showing_a_message_paints_only_the_visible_tiles_first() {
+        let mut renderer = GpuEmailRenderer::default();
+        renderer.set_email(
+            prepare_email_html(r#"<body style="margin:0"><div style="height:5000px"></div></body>"#)
+                .unwrap(),
+        );
+        renderer.set_auto_fit(true);
+        renderer.render_cpu_visible(520, 400, 1.0).unwrap();
+        let visible = renderer.tiles.len();
+        assert!(visible >= 1);
+        assert!(
+            renderer.needs_repaint(),
+            "the overscan is left for the following turns"
+        );
+
+        for _ in 0..8 {
+            renderer.render_cpu_scroll_step(520, 400, 1.0).unwrap();
+            if !renderer.needs_repaint() {
+                break;
+            }
+        }
+        assert!(!renderer.needs_repaint());
+        assert!(
+            renderer.tiles.len() > visible,
+            "the following turns painted the overscan"
+        );
+    }
+
+    #[test]
+    fn going_back_to_a_message_reuses_its_prepared_document() {
+        let mut renderer = GpuEmailRenderer::default();
+        let first_key = (1, false);
+        let second_key = (2, false);
+        renderer.set_email(prepare_email_html("<p>First message</p>").unwrap());
+        renderer.loaded_key = Some(first_key);
+        let first_document = renderer.email.as_ref().unwrap().document.id();
+
+        // Opening the second keeps the first, and nothing is kept for the
+        // second yet.
+        assert!(renderer.switch_to(second_key).is_none());
+        renderer.set_email(prepare_email_html("<p>Second message</p>").unwrap());
+        renderer.loaded_key = Some(second_key);
+        let second_document = renderer.email.as_ref().unwrap().document.id();
+
+        // Going back shows the very document prepared for the first message
+        // instead of parsing it again, and keeps the second in its place.
+        let reused = renderer
+            .switch_to(first_key)
+            .expect("the first message should be kept");
+        assert_eq!(reused.document.id(), first_document);
+        renderer.set_email(reused);
+        assert_eq!(
+            renderer.email.as_ref().unwrap().document.id(),
+            first_document
+        );
+
+        // And forth again reuses the second.
+        let reused = renderer
+            .switch_to(second_key)
+            .expect("the second message should be kept");
+        assert_eq!(reused.document.id(), second_document);
+    }
+
+    #[test]
+    fn going_back_restores_the_view_it_was_shown_at() {
+        let mut renderer = GpuEmailRenderer::default();
+        renderer.set_auto_fit(true);
+        renderer.set_email(prepare_email_html("<p>First message</p>").unwrap());
+        renderer.loaded_key = Some((1, false));
+        renderer.render_cpu_if_needed(1100, 800, 1.0).unwrap();
+        let shown_size = renderer.last_size;
+
+        renderer.switch_to((2, false));
+        renderer.set_auto_fit(true);
+        renderer.set_email(prepare_email_html("<p>Second message</p>").unwrap());
+        renderer.loaded_key = Some((2, false));
+        renderer.render_cpu_if_needed(1100, 800, 1.0).unwrap();
+
+        // Coming back restores the viewport it was fitted to and the size it
+        // was laid out at, instead of measuring and laying it out again.
+        let back = renderer
+            .switch_to((1, false))
+            .expect("the first message is kept");
+        renderer.set_auto_fit(true);
+        renderer.set_email(back);
+        renderer.restore_taken_view();
+        assert_eq!(renderer.fit_viewport, Some((1100, 800)));
+        assert_eq!(renderer.last_size, shown_size);
+    }
+
+    #[test]
+    fn kept_messages_are_bounded() {
+        let mut renderer = GpuEmailRenderer::default();
+        for index in 0..MAX_RETAINED_MESSAGES + 2 {
+            renderer.set_email(prepare_email_html("<p>Message</p>").unwrap());
+            renderer.loaded_key = Some((index as u64, false));
+            renderer.retain_current();
+        }
+        assert_eq!(renderer.retained.len(), MAX_RETAINED_MESSAGES);
+        // The least recently used ones went first.
+        assert!(renderer.take_retained((0, false)).is_none());
+        assert!(renderer.take_retained((1, false)).is_none());
+        assert!(
+            renderer
+                .take_retained(((MAX_RETAINED_MESSAGES + 1) as u64, false))
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_prepared_email_weighs_its_parser_input() {
+        let html = "<p>hello</p>";
+        let prepared = prepare_email_html(html).unwrap();
+        // The weight is what Blitz parses, after the size and complexity
+        // bounds, not the raw message.
+        assert_eq!(prepared.source_bytes, html.len() + "<!DOCTYPE html>\n".len());
+    }
+
+    #[test]
+    fn kept_messages_follow_a_byte_budget() {
+        let mut renderer = GpuEmailRenderer::default();
+        // Two of these don't fit together, so each new one pushes the last
+        // out. A large attribute keeps the markup under the text limit, so
+        // the document is parsed instead of being replaced by its fallback.
+        let html = format!(
+            "<div title=\"{}\"></div>",
+            "x".repeat(MAX_RETAINED_SOURCE_BYTES / 2)
+        );
+        for index in 0..3 {
+            renderer.set_email(prepare_email_html(&html).unwrap());
+            renderer.loaded_key = Some((index as u64, false));
+            renderer.retain_current();
+        }
+        assert_eq!(renderer.retained.len(), 1);
+        assert!(renderer.take_retained((1, false)).is_none());
+        assert!(renderer.take_retained((2, false)).is_some());
+    }
+
+    #[test]
+    #[ignore = "benchmark, run with --ignored --nocapture"]
+    fn benchmark_reader_show() {
+        let mut criterion = criterion::Criterion::default()
+            .sample_size(10)
+            .warm_up_time(std::time::Duration::from_millis(500))
+            .measurement_time(std::time::Duration::from_secs(2));
+        let heavy = format!(
+            "<html><body>{}</body></html>",
+            "<table><tr><td style='padding:8px;color:#333'><p>Newsletter paragraph with a <a href='https://example.com/x'>link</a>.</p></td></tr></table>".repeat(600)
+        );
+        let key = (1, false);
+        for (name, html) in [
+            (
+                "mailersend",
+                include_str!("../resources/test-emails/mailersend-precision.html"),
+            ),
+            ("heavy", heavy.as_str()),
+        ] {
+            criterion.bench_function(&format!("prepare/{name}"), |b| {
+                b.iter(|| {
+                    std::hint::black_box(prepare_email_html(std::hint::black_box(html)).unwrap())
+                });
+            });
+
+            let mut renderer = GpuEmailRenderer::default();
+            renderer.set_auto_fit(true);
+            renderer.set_email(prepare_email_html(html).unwrap());
+            renderer.loaded_key = Some(key);
+            renderer.render_cpu_if_needed(1100, 800, 1.0).unwrap();
+            criterion.bench_function(&format!("show-cached/{name}"), |b| {
+                b.iter(|| {
+                    let back = renderer.switch_to(key).expect("the message is retained");
+                    renderer.set_auto_fit(true);
+                    renderer.set_email(back);
+                    renderer.loaded_key = Some(key);
+                    renderer.restore_taken_view();
+                    renderer.render_cpu_if_needed(1100, 800, 1.0).unwrap();
+                });
+            });
+
+            criterion.bench_function(&format!("show-fresh/{name}"), |b| {
+                b.iter_batched(
+                    || prepare_email_html(html).unwrap(),
+                    |prepared| {
+                        renderer.set_auto_fit(true);
+                        renderer.set_email(prepared);
+                        renderer.render_cpu_if_needed(1100, 800, 1.0).unwrap();
+                    },
+                    criterion::BatchSize::SmallInput,
+                );
+            });
+        }
+        criterion.final_summary();
     }
 
     #[test]
