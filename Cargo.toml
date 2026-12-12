@@ -333,6 +333,9 @@ i-slint-core = { version = "=1.19.0", default-features = false }
 tokio = { version = "1", features = ["macros", "test-util"] }
 # src/platform/web_authentication.rs, which only iOS builds otherwise.
 async-trait = "0.1"
+# The ignored reader benchmarks in src/renderer.rs, run with
+# `cargo test --lib benchmark_ -- --ignored --nocapture`.
+criterion = { version = "0.8", default-features = false, features = ["rayon"] }
 
 [build-dependencies]
 cc = "1"

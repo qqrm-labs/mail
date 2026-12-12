@@ -3051,6 +3051,62 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "benchmark, run with --ignored --nocapture"]
+    fn benchmark_reader_show() {
+        let mut criterion = criterion::Criterion::default()
+            .sample_size(10)
+            .warm_up_time(std::time::Duration::from_millis(500))
+            .measurement_time(std::time::Duration::from_secs(2));
+        let heavy = format!(
+            "<html><body>{}</body></html>",
+            "<table><tr><td style='padding:8px;color:#333'><p>Newsletter paragraph with a <a href='https://example.com/x'>link</a>.</p></td></tr></table>".repeat(600)
+        );
+        let key = (1, false);
+        for (name, html) in [
+            (
+                "mailersend",
+                include_str!("../resources/test-emails/mailersend-precision.html"),
+            ),
+            ("heavy", heavy.as_str()),
+        ] {
+            criterion.bench_function(&format!("prepare/{name}"), |b| {
+                b.iter(|| {
+                    std::hint::black_box(prepare_email_html(std::hint::black_box(html)).unwrap())
+                });
+            });
+
+            let mut renderer = GpuEmailRenderer::default();
+            renderer.set_auto_fit(true);
+            renderer.set_email(prepare_email_html(html).unwrap());
+            renderer.loaded_key = Some(key);
+            renderer.render_cpu_if_needed(1100, 800, 1.0).unwrap();
+            criterion.bench_function(&format!("show-cached/{name}"), |b| {
+                b.iter(|| {
+                    let back = renderer.switch_to(key).expect("the message is retained");
+                    renderer.set_auto_fit(true);
+                    renderer.set_email(back);
+                    renderer.loaded_key = Some(key);
+                    renderer.restore_taken_view();
+                    renderer.render_cpu_if_needed(1100, 800, 1.0).unwrap();
+                });
+            });
+
+            criterion.bench_function(&format!("show-fresh/{name}"), |b| {
+                b.iter_batched(
+                    || prepare_email_html(html).unwrap(),
+                    |prepared| {
+                        renderer.set_auto_fit(true);
+                        renderer.set_email(prepared);
+                        renderer.render_cpu_if_needed(1100, 800, 1.0).unwrap();
+                    },
+                    criterion::BatchSize::SmallInput,
+                );
+            });
+        }
+        criterion.final_summary();
+    }
+
+    #[test]
     fn remote_image_detection_ignores_links_and_finds_image_sources() {
         assert!(!super::has_remote_images(
             r#"<p><a href="https://example.com">Open</a></p>"#
