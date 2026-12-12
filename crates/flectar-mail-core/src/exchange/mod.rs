@@ -9,5 +9,6 @@ pub(crate) mod actions;
 pub(crate) mod calendar;
 pub mod client;
 pub(crate) mod folders;
+pub(crate) mod messages;
 pub(crate) mod photos;
 pub(crate) mod send;

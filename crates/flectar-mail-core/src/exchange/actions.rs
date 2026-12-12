@@ -140,7 +140,7 @@ async fn execute(
             };
             move_item(client, &item, &target).await
         }
-        "delete_permanently" => {
+        "delete_permanently" | "remove_transferred" => {
             let Some(message_id) = action.message_id else {
                 return Ok(());
             };

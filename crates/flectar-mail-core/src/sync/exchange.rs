@@ -116,9 +116,10 @@ pub(crate) async fn run(ctx: SyncCtx, mut config: AccountConfig, mut inputs: Inp
             request = inputs.restores.recv() => match request {
                 None => return,
                 Some(request) => {
-                    let _ = request
-                        .complete
-                        .send(Err("restoring Exchange mail is not supported yet".into()));
+                    let result = restore(&ctx, &config, request.message_id)
+                        .await
+                        .map_err(|error| error.to_string());
+                    let _ = request.complete.send(result);
                 }
             },
             changed = inputs.settings.changed() => {
@@ -747,6 +748,56 @@ async fn store(
         });
     }
     Ok(true)
+}
+
+/// Download a stored message's original again after its file went missing
+/// from this device. Returns the new file's path.
+async fn restore(ctx: &SyncCtx, config: &AccountConfig, message_id: i64) -> Result<String> {
+    let account_id = config.id;
+    let password = credentials::load_async(ctx.credentials.clone(), account_id, Slot::Password)
+        .await?;
+    let client = EwsClient::connect(
+        &ews_url(&config.incoming_host),
+        &config.username,
+        &password,
+    )
+    .await?;
+    let item_id = ctx
+        .db
+        .read(move |conn| repo::ews::item_for_message(conn, message_id))
+        .await?
+        .ok_or_else(|| CoreError::NotFound("the message on the server".into()))?;
+    let raw = crate::exchange::messages::mime_content(&client, &item_id)
+        .await?
+        .ok_or_else(|| CoreError::NotFound("the message on the server".into()))?;
+    let path = new_original_path(ctx, account_id);
+    crate::file_io::write_durable(&path, &raw, "Exchange message").await?;
+    let path_string = path.to_string_lossy().into_owned();
+    let new_path = path_string.clone();
+    let replaced = ctx
+        .db
+        .write_durable(move |tx| {
+            let previous = repo::messages::get_row(tx, message_id)?
+                .ok_or_else(|| CoreError::NotFound("message".into()))?
+                .raw_path;
+            tx.execute(
+                "UPDATE messages SET raw_path = ?2 WHERE id = ?1",
+                rusqlite::params![message_id, new_path],
+            )?;
+            Ok(previous)
+        })
+        .await;
+    match replaced {
+        Ok(Some(previous)) if previous != path_string => {
+            let _ = tokio::fs::remove_file(previous).await;
+        }
+        Ok(_) => {}
+        Err(error) => {
+            let _ = tokio::fs::remove_file(&path).await;
+            return Err(error);
+        }
+    }
+    Ok(path_string)
 }
 
 fn new_original_path(ctx: &SyncCtx, account_id: i64) -> std::path::PathBuf {
