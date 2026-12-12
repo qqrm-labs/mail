@@ -19,10 +19,6 @@ use crate::models::{
     ActionKind, ActionTarget, ForwardedMessage, MailProtocol, PerformActionArgs, now_ms, roles,
 };
 use crate::{imap, jmap, queue, sync};
-use base64::Engine;
-use base64::prelude::BASE64_STANDARD;
-use ews::create_item::CreateItem;
-use ews::{BaseFolderId, Flag, FlagStatus, Message, MessageDisposition, MimeContent, RealItem};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashMap;
 use std::time::Duration;
@@ -563,29 +559,14 @@ impl crate::Core {
                 crate::exchange::folders::connect(self.credentials.clone(), &config).await?,
             ),
         };
-        client
-            .call(CreateItem {
-                message_disposition: Some(MessageDisposition::SaveOnly),
-                saved_item_folder_id: Some(BaseFolderId::FolderId {
-                    id: ews_folder,
-                    change_key: None,
-                }),
-                items: vec![RealItem::Message(Message {
-                    mime_content: Some(MimeContent {
-                        character_set: None,
-                        content: BASE64_STANDARD.encode(&raw),
-                    }),
-                    is_read: Some(transfer.seen),
-                    flag: transfer.flagged.then_some(Flag {
-                        flag_status: Some(FlagStatus::Flagged),
-                        start_date: None,
-                        due_date: None,
-                        complete_date: None,
-                    }),
-                    ..Message::default()
-                })],
-            })
-            .await?;
+        crate::exchange::messages::save_message(
+            client,
+            &ews_folder,
+            &raw,
+            transfer.seen,
+            transfer.flagged,
+        )
+        .await?;
         Ok(false)
     }
 

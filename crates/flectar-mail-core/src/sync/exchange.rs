@@ -563,6 +563,7 @@ async fn sync_folder_items(
 /// Fetches one message's MIME content and stores it. Returns whether it was
 /// stored as a new message. `quiet` keeps found mail from running rules or
 /// announcing itself as new.
+#[allow(clippy::too_many_arguments)]
 async fn fetch_message(
     ctx: &SyncCtx,
     config: &AccountConfig,
@@ -638,6 +639,7 @@ struct DeliveryFields {
 
 /// Keep a fetched message: its original on stable storage first, then one
 /// durable transaction that makes it part of the account.
+#[allow(clippy::too_many_arguments)]
 async fn store(
     ctx: &SyncCtx,
     config: &AccountConfig,
