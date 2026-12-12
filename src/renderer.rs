@@ -257,6 +257,9 @@ pub struct GpuEmailRenderer {
     paint_dirty: bool,
     painted_marks: PaintedMarks,
     tile_work_limit: usize,
+    /// Paint only the tiles the viewport shows, leaving the overscan for a
+    /// later event-loop turn.
+    paint_visible_only: bool,
     pub preparation_viewport: (u32, u32, f32),
     appearance: EmailAppearance,
     pub loaded_key: Option<(u64, bool)>,
@@ -322,6 +325,7 @@ impl GpuEmailRenderer {
             paint_dirty: false,
             painted_marks: PaintedMarks::default(),
             tile_work_limit: usize::MAX,
+            paint_visible_only: false,
             preparation_viewport: (INITIAL_WIDTH, INITIAL_HEIGHT, 1.0),
             appearance: EmailAppearance::default(),
             loaded_key: None,
@@ -1218,6 +1222,21 @@ impl GpuEmailRenderer {
         result
     }
 
+    /// Paint the tiles the viewport shows and leave the overscan for the
+    /// following event-loop turns ([`Self::render_cpu_scroll_step`]), so
+    /// opening a message does not wait for pixels below the fold.
+    pub fn render_cpu_visible(
+        &mut self,
+        width: u32,
+        height: u32,
+        scale: f32,
+    ) -> Result<Option<RenderedEmail>, String> {
+        self.paint_visible_only = true;
+        let result = self.render_cpu_if_needed(width, height, scale);
+        self.paint_visible_only = false;
+        result
+    }
+
     fn render_cpu_inner(
         &mut self,
         logical_width: u32,
@@ -1303,6 +1322,14 @@ impl GpuEmailRenderer {
         );
         self.tiles
             .retain(|index, _| wanted.clone().any(|wanted| wanted == *index));
+        // The tiles the viewport itself shows, without the overscan.
+        let visible = desired_tile_range(
+            self.visible_scroll_y,
+            self.visible_height.min(logical_height.max(1) as f32),
+            self.content_height,
+            self.tile_height,
+            0,
+        );
         let mut ordered: Vec<_> = wanted.clone().collect();
         let top = self.visible_scroll_y;
         let bottom = top + self.visible_height.min(logical_height as f32);
@@ -1319,6 +1346,10 @@ impl GpuEmailRenderer {
                 continue;
             }
             if rendered >= self.tile_work_limit {
+                break;
+            }
+            // Visible tiles come first, so this leaves only the overscan.
+            if self.paint_visible_only && !visible.contains(&index) {
                 break;
             }
             let tile = render_cpu_tile_cached(
@@ -2878,6 +2909,35 @@ mod tests {
             .unwrap()
             .expect("compatibility mode should produce a frame");
         assert!(frame.tiles.len() <= 3, "the tile cache must remain bounded");
+    }
+
+    #[test]
+    fn showing_a_message_paints_only_the_visible_tiles_first() {
+        let mut renderer = GpuEmailRenderer::default();
+        renderer.set_email(
+            prepare_email_html(r#"<body style="margin:0"><div style="height:5000px"></div></body>"#)
+                .unwrap(),
+        );
+        renderer.set_auto_fit(true);
+        renderer.render_cpu_visible(520, 400, 1.0).unwrap();
+        let visible = renderer.tiles.len();
+        assert!(visible >= 1);
+        assert!(
+            renderer.needs_repaint(),
+            "the overscan is left for the following turns"
+        );
+
+        for _ in 0..8 {
+            renderer.render_cpu_scroll_step(520, 400, 1.0).unwrap();
+            if !renderer.needs_repaint() {
+                break;
+            }
+        }
+        assert!(!renderer.needs_repaint());
+        assert!(
+            renderer.tiles.len() > visible,
+            "the following turns painted the overscan"
+        );
     }
 
     #[test]

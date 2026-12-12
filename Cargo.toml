@@ -356,6 +356,7 @@ strip = "symbols"
 # smaller and less memory-hungry.
 [profile.dev]
 debug = 1
+opt-level = 1
 
 # Keep the app itself debuggable, but compile its dependencies optimized:
 # HTML parsing and layout (Blitz), text shaping and Slint painting are far too

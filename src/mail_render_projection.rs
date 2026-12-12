@@ -385,7 +385,7 @@ pub(super) fn apply_email(
         renderer.set_visible_region(-scroll, ui.get_email_viewport_height());
         let (width, height) = email_viewport_size(host);
         let rendered =
-            match renderer.render_cpu_if_needed(width, height, host.window().scale_factor()) {
+            match renderer.render_cpu_visible(width, height, host.window().scale_factor()) {
                 Ok(Some(frame)) => frame,
                 Ok(None) => return Ok(()),
                 Err(error) => {
@@ -405,6 +405,7 @@ pub(super) fn apply_email(
         ui.set_selected_plain_text(plain_text.into());
         update_email_selection(host, email_renderer);
         apply_cpu_frame(host, rendered);
+        finish_email_tiles(host, email_renderer);
         return Ok(());
     }
 
@@ -480,6 +481,60 @@ pub(super) fn apply_cpu_frame(host: &ReaderRef, rendered: RenderedEmail) {
             start.elapsed().as_secs_f64() * 1000.0
         );
     }
+}
+
+thread_local! {
+    /// Readers whose leftover tiles are being painted by a timer chain.
+    static TILE_CHAINS: RefCell<HashSet<ReaderKey>> = RefCell::new(HashSet::new());
+}
+
+/// Paint the tiles the first frame left out (the overscan) on the following
+/// event-loop turns, so opening a message does not wait for pixels below the
+/// fold.
+fn finish_email_tiles(host: &ReaderRef, renderer: &Rc<RefCell<GpuEmailRenderer>>) {
+    let key = host.key();
+    if !TILE_CHAINS.with(|chains| chains.borrow_mut().insert(key)) {
+        return;
+    }
+    paint_leftover_tiles(host.host(), Rc::downgrade(renderer), 32);
+}
+
+/// One bounded turn of the chain: paint a tile, show it, and come back while
+/// any are missing.
+fn paint_leftover_tiles(
+    reader: ReaderHost,
+    renderer: std::rc::Weak<RefCell<GpuEmailRenderer>>,
+    turns: u8,
+) {
+    slint::Timer::single_shot(std::time::Duration::from_millis(16), move || {
+        let (Some(host), Some(renderer)) = (reader.upgrade(), renderer.upgrade()) else {
+            TILE_CHAINS.with(|chains| chains.borrow_mut().remove(&reader.key()));
+            return;
+        };
+        let (width, height) = email_viewport_size(&host);
+        let painted = match renderer.borrow_mut().render_cpu_scroll_step(
+            width,
+            height,
+            host.window().scale_factor(),
+        ) {
+            Ok(Some(frame)) => {
+                apply_cpu_frame(&host, frame);
+                true
+            }
+            Ok(None) => false,
+            Err(error) => {
+                host.email().set_notice(error.into());
+                false
+            }
+        };
+        // Another turn while tiles are missing, bounded so a message whose
+        // resources keep arriving cannot keep the chain running.
+        if painted && turns > 0 && renderer.borrow().needs_repaint() {
+            paint_leftover_tiles(reader, Rc::downgrade(&renderer), turns - 1);
+        } else {
+            TILE_CHAINS.with(|chains| chains.borrow_mut().remove(&host.key()));
+        }
+    });
 }
 
 /// Show only the tiles the renderer still holds after it released memory.
