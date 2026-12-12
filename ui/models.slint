@@ -225,6 +225,11 @@ export struct EmailRow {
     favicon: image,
     favicon_small: image,
     has_favicon: bool,
+    // The saved contact's photo for the sender, shown in place of the brand
+    // icon when there is one.
+    avatar: image,
+    avatar_small: image,
+    has_avatar: bool,
     subject: string,
     preview: string,
     time: string,
@@ -338,6 +343,11 @@ export struct ThreadMessageRow {
     favicon: image,
     favicon_small: image,
     has_favicon: bool,
+    // The saved contact's photo for the sender, shown in place of the brand
+    // icon when there is one.
+    avatar: image,
+    avatar_small: image,
+    has_avatar: bool,
     preview: string,
     time: string,
     to: string,

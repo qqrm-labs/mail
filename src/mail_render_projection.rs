@@ -235,6 +235,7 @@ pub(super) fn message_details(email: &MailMessage) -> MessageDetails {
 pub(super) fn apply_email(
     host: &ReaderRef,
     email: MailMessage,
+    avatar_tone: i32,
     email_renderer: &Rc<RefCell<GpuEmailRenderer>>,
     use_wgpu: bool,
     allow_remote_images: bool,
@@ -252,7 +253,7 @@ pub(super) fn apply_email(
     );
     project_send_later(host, &email);
     ui.set_selected_initials(email.initials.clone().into());
-    ui.set_selected_avatar_tone(crate::avatar_tone::avatar_tone(&email.address));
+    ui.set_selected_avatar_tone(avatar_tone);
     ui.set_selected_starred(email.starred);
     ui.set_selected_unread(email.unread);
     ui.set_selected_sender_verification(email.sender_verification.clone().into());

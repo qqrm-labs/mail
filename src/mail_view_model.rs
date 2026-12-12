@@ -91,7 +91,10 @@ pub(super) fn carry_selected_detail(
     else {
         return;
     };
-    let Some(summary) = refreshed.iter_mut().find(|message| message.id == selected_id) else {
+    let Some(summary) = refreshed
+        .iter_mut()
+        .find(|message| message.id == selected_id)
+    else {
         return;
     };
     summary.html = selected_detail.html.take();
@@ -351,11 +354,18 @@ pub(super) fn select_message(
 ) -> Result<(), String> {
     {
         let mut state = state.borrow_mut();
-        let Some(date_ms) = state.messages.iter().find(|row| row.id == id).map(|row| row.date_ms) else {
+        let Some(date_ms) = state
+            .messages
+            .iter()
+            .find(|row| row.id == id)
+            .map(|row| row.date_ms)
+        else {
             return Ok(());
         };
         if state.query.trim().is_empty() && app.get_group_mail_by_date() {
-            state.mail_groups.reveal(&mail_group_key(date_ms, Local::now()));
+            state
+                .mail_groups
+                .reveal(&mail_group_key(date_ms, Local::now()));
         }
         // A restored tab's open message belongs to its own conversation.
         if state
@@ -385,13 +395,11 @@ fn adjacent_message_ids<M: std::borrow::Borrow<MailMessage>>(
     messages: &[M],
     selected_id: Option<i32>,
 ) -> (i32, i32) {
-    let Some(selected_index) =
-        selected_id.and_then(|id| {
-            messages
-                .iter()
-                .position(|message| std::borrow::Borrow::borrow(message).id == id)
-        })
-    else {
+    let Some(selected_index) = selected_id.and_then(|id| {
+        messages
+            .iter()
+            .position(|message| std::borrow::Borrow::borrow(message).id == id)
+    }) else {
         return (-1, -1);
     };
     let previous_id = selected_index
@@ -531,6 +539,7 @@ pub(super) fn render_current(
         previous_email_id,
         next_email_id,
         visible_domains,
+        visible_addresses,
         email_rows,
         mail_list_entries,
     ) = {
@@ -551,6 +560,7 @@ pub(super) fn render_current(
             selected_id,
             &checked_ids,
             &favicon_icons,
+            Some(&state.sender_avatars),
             &labels,
             &account_presentation,
         );
@@ -580,16 +590,15 @@ pub(super) fn render_current(
                 .iter()
                 .map(|message| message.domain.clone())
                 .collect::<Vec<_>>(),
+            visible
+                .iter()
+                .map(|message| (message.address.clone(), message.account_id))
+                .collect::<Vec<_>>(),
             Rc::clone(&state.email_rows),
             Rc::clone(&state.mail_list_entries),
         )
     };
-    reconcile_model_rows_by(
-        &email_rows,
-        projected_rows,
-        |row| row.id,
-        same_email_row,
-    );
+    reconcile_model_rows_by(&email_rows, projected_rows, |row| row.id, same_email_row);
     reconcile_model_rows_by(
         &mail_list_entries,
         list_projection,
@@ -633,6 +642,7 @@ pub(super) fn render_current(
     app.set_next_email_id(next_email_id);
     state.borrow().queue_warm_start_update();
     schedule_favicon_fetches(app, state, runtime, &visible_domains);
+    schedule_sender_avatar_fetches(app, state, runtime, visible_addresses);
     // Conversation windows show the labels the list's rows have now.
     #[cfg(desktop)]
     crate::reader_window::list_changed();
@@ -689,6 +699,7 @@ pub(super) fn render_current(
                         &state.conversation_messages,
                         state.conversation_selected_index,
                         &favicon_icons,
+                        Some(&state.sender_avatars),
                         &kept,
                     ),
                     |row| row.index,
@@ -723,10 +734,24 @@ pub(super) fn render_current(
                     email_id
                 });
         }
-        apply_selected_favicon(
-            &ReaderRef::main(app),
-            favicon_icons.get(&display_email.domain),
-        );
+        {
+            let state = state.borrow();
+            let avatar = state.sender_avatars.images_for(&display_email.address);
+            let favicon = if conversation_ready {
+                conversation_favicon(
+                    &favicon_icons,
+                    &state.conversation_messages,
+                    &display_email.domain,
+                )
+            } else {
+                conversation_favicon(
+                    &favicon_icons,
+                    std::slice::from_ref(&display_email),
+                    &display_email.domain,
+                )
+            };
+            apply_selected_avatar(&ReaderRef::main(app), avatar, favicon);
+        }
         let reminder = app.global::<ReminderUi>();
         reminder.set_open_remind_time(
             display_email
@@ -737,9 +762,26 @@ pub(super) fn render_current(
         );
         reminder.set_open_due(display_email.reply_reminder_due);
         reminder.set_can_remind(sent_here);
+        let avatar_tone = {
+            let state = state.borrow();
+            let tones = if conversation_ready {
+                crate::avatar_tone::conversation_tones(
+                    state
+                        .conversation_messages
+                        .iter()
+                        .map(|message| message.address.as_str()),
+                )
+            } else {
+                crate::avatar_tone::conversation_tones(std::iter::once(
+                    display_email.address.as_str(),
+                ))
+            };
+            crate::avatar_tone::resolved_tone(&tones, &display_email.address)
+        };
         let applied = apply_email(
             &ReaderRef::main(app),
             display_email,
+            avatar_tone,
             &email_renderer,
             use_wgpu,
             allow_remote_images,
@@ -774,7 +816,7 @@ pub(super) fn render_current(
         app.global::<ReaderUi>().set_selected_unread(false);
         app.global::<ReaderUi>()
             .set_selected_sender_verification("".into());
-        apply_selected_favicon(&ReaderRef::main(app), None);
+        apply_selected_avatar(&ReaderRef::main(app), None, None);
         app.global::<ReaderUi>()
             .set_email_tiles(ModelRc::new(VecModel::default()));
         app.global::<ReaderUi>().set_email_scroll_y(0.0);
@@ -825,33 +867,66 @@ pub(super) fn select_thread_message(
     render_current(app, state, runtime)
 }
 
+/// The brand icon to show for `domain` among `messages`. A company's icon
+/// speaks for the sender only when it is not shared: several people writing
+/// from one domain in a conversation would otherwise all look the same, so
+/// they keep their own initials and hue instead.
+pub(super) fn conversation_favicon<'a>(
+    icons: &'a HashMap<String, FaviconImages>,
+    messages: &[MailMessage],
+    domain: &str,
+) -> Option<&'a FaviconImages> {
+    let people = messages
+        .iter()
+        .filter(|message| message.domain == domain)
+        .map(|message| crate::avatar_tone::address_key(&message.address))
+        .collect::<HashSet<_>>();
+    if people.len() > 1 {
+        None
+    } else {
+        icons.get(domain)
+    }
+}
+
 /// The rows of a conversation. `kept` gives each row's message kept open, if
 /// any, in the same order (#435).
 pub(super) fn make_thread_rows(
     messages: &[MailMessage],
     selected_index: usize,
     favicon_icons: &HashMap<String, FaviconImages>,
+    sender_avatars: Option<&crate::sender_avatars::SenderAvatars>,
     kept: &[kept_messages::KeptRow],
 ) -> Vec<ThreadMessageRow> {
     let now = Local::now();
+    let tones = crate::avatar_tone::conversation_tones(
+        messages.iter().map(|message| message.address.as_str()),
+    );
     messages
         .iter()
         .enumerate()
         .map(|(index, message)| {
-            let favicons = favicon_icons.get(&message.domain);
+            let favicons = conversation_favicon(favicon_icons, messages, &message.domain);
             let favicon = favicons.map(|icons| slint_image(&icons.regular));
+            let avatar = sender_avatars.and_then(|avatars| avatars.images_for(&message.address));
             let kept = kept.get(index).cloned().unwrap_or_default();
             ThreadMessageRow {
                 index: i32::try_from(index).unwrap_or(i32::MAX),
                 sender: message.sender.clone().into(),
                 address: message.address.clone().into(),
                 initials: message.initials.clone().into(),
-                avatar_tone: crate::avatar_tone::avatar_tone(&message.address),
+                avatar_tone: crate::avatar_tone::resolved_tone(&tones, &message.address),
                 favicon: favicon.clone().unwrap_or_default(),
                 favicon_small: favicons
                     .map(|icons| slint_image(&icons.small))
                     .unwrap_or_default(),
                 has_favicon: favicon.is_some(),
+                avatar: avatar
+                    .map(|images| slint_image(&images.regular))
+                    .unwrap_or_default(),
+                avatar_small: avatar
+                    .map(|images| slint_image(&images.small))
+                    .unwrap_or_default(),
+                has_avatar: avatar.is_some(),
                 preview: display_preview(&message.preview).into(),
                 time: message_time(message.date_ms, &now).into(),
                 to: message.to.clone().into(),
@@ -882,6 +957,7 @@ pub(super) fn refresh_thread_rows(app: &AppWindow, state: &InboxState) {
             &state.conversation_messages,
             state.conversation_selected_index,
             &state.favicon_icons,
+            Some(&state.sender_avatars),
             &kept,
         ),
         |row| row.index,
@@ -1150,6 +1226,7 @@ pub(super) fn same_email_row(a: &EmailRow, b: &EmailRow) -> bool {
         && a.address == b.address
         && a.initials == b.initials
         && a.has_favicon == b.has_favicon
+        && a.has_avatar == b.has_avatar
         && a.subject == b.subject
         && a.preview == b.preview
         && a.time == b.time
@@ -1167,6 +1244,7 @@ pub(super) fn same_email_row(a: &EmailRow, b: &EmailRow) -> bool {
         && a.selected == b.selected
         && a.checked == b.checked
         && (!a.has_favicon || (a.favicon == b.favicon && a.favicon_small == b.favicon_small))
+        && (!a.has_avatar || (a.avatar == b.avatar && a.avatar_small == b.avatar_small))
         && a.labels.iter().eq(b.labels.iter())
 }
 
@@ -1175,6 +1253,7 @@ pub(super) fn make_rows<M: std::borrow::Borrow<MailMessage>>(
     selected_id: Option<i32>,
     checked_ids: &HashSet<i32>,
     favicon_icons: &HashMap<String, FaviconImages>,
+    sender_avatars: Option<&crate::sender_avatars::SenderAvatars>,
     labels: &[flectar_mail_core::models::Label],
     account_presentation: &AccountPresentationSettings,
 ) -> Vec<EmailRow> {
@@ -1186,6 +1265,7 @@ pub(super) fn make_rows<M: std::borrow::Borrow<MailMessage>>(
             let favicons = favicon_icons.get(&email.domain);
             let favicon = favicons.map(|icons| slint_image(&icons.regular));
             let favicon_small = favicons.map(|icons| slint_image(&icons.small));
+            let avatar = sender_avatars.and_then(|avatars| avatars.images_for(&email.address));
             let profile = account_presentation.profile(email.account_id);
             EmailRow {
                 id: email.id,
@@ -1205,6 +1285,13 @@ pub(super) fn make_rows<M: std::borrow::Borrow<MailMessage>>(
                 favicon: favicon.clone().unwrap_or_default(),
                 favicon_small: favicon_small.unwrap_or_default(),
                 has_favicon: favicon.is_some(),
+                avatar: avatar
+                    .map(|images| slint_image(&images.regular))
+                    .unwrap_or_default(),
+                avatar_small: avatar
+                    .map(|images| slint_image(&images.small))
+                    .unwrap_or_default(),
+                has_avatar: avatar.is_some(),
                 subject: email.subject.clone().into(),
                 preview: display_preview(&email.preview).into(),
                 // In the Snoozed view, when it comes back; in the Scheduled
@@ -1397,12 +1484,22 @@ pub(super) fn slint_image(icon: &FaviconImage) -> Image {
     })
 }
 
-pub(super) fn apply_selected_favicon(host: &ReaderRef, icons: Option<&FaviconImages>) {
+pub(super) fn apply_selected_avatar(
+    host: &ReaderRef,
+    avatar: Option<&ProfileAvatarImages>,
+    icons: Option<&FaviconImages>,
+) {
     let ui = host.ui();
     ui.set_selected_has_favicon(icons.is_some());
     ui.set_selected_favicon(
         icons
             .map(|icons| slint_image(&icons.regular))
+            .unwrap_or_default(),
+    );
+    ui.set_selected_has_avatar(avatar.is_some());
+    ui.set_selected_avatar(
+        avatar
+            .map(|avatar| slint_image(&avatar.regular))
             .unwrap_or_default(),
     );
 }
@@ -1419,6 +1516,7 @@ pub(super) fn refresh_rows_only(
         projected_rows,
         list_projection,
         visible_domains,
+        visible_addresses,
         email_rows,
         mail_list_entries,
         labels,
@@ -1446,7 +1544,10 @@ pub(super) fn refresh_rows_only(
                 .filter(|id| visible.iter().any(|email| email.id == *id))
                 .or_else(|| visible.first().map(|email| email.id))
         };
-        let visible_ids = visible.iter().map(|message| message.id).collect::<HashSet<_>>();
+        let visible_ids = visible
+            .iter()
+            .map(|message| message.id)
+            .collect::<HashSet<_>>();
         let checked_ids = state
             .checked_ids
             .intersection(&visible_ids)
@@ -1460,6 +1561,7 @@ pub(super) fn refresh_rows_only(
             selected_id,
             &checked_ids,
             &state.favicon_icons,
+            Some(&state.sender_avatars),
             &state.labels,
             &state.account_presentation,
         );
@@ -1488,6 +1590,10 @@ pub(super) fn refresh_rows_only(
                 .iter()
                 .map(|message| message.domain.clone())
                 .collect::<Vec<_>>(),
+            visible
+                .iter()
+                .map(|message| (message.address.clone(), message.account_id))
+                .collect::<Vec<_>>(),
             Rc::clone(&state.email_rows),
             Rc::clone(&state.mail_list_entries),
             state.labels.clone(),
@@ -1499,12 +1605,7 @@ pub(super) fn refresh_rows_only(
         state.selected_id = selected_id;
         state.checked_ids.clone_from(&checked_ids);
     }
-    reconcile_model_rows_by(
-        &email_rows,
-        projected_rows,
-        |row| row.id,
-        same_email_row,
-    );
+    reconcile_model_rows_by(&email_rows, projected_rows, |row| row.id, same_email_row);
     reconcile_model_rows_by(
         &mail_list_entries,
         list_projection,
@@ -1544,10 +1645,23 @@ pub(super) fn refresh_rows_only(
             email.domain.clone()
         }
     });
-    let selected_icon = selected_domain
-        .as_deref()
-        .and_then(|domain| favicon_icons.get(domain));
-    apply_selected_favicon(&ReaderRef::main(app), selected_icon);
+    {
+        let state = state.borrow();
+        let selected_address = if state.conversation_owner_id == selected_id {
+            state
+                .conversation_messages
+                .get(state.conversation_selected_index)
+                .map(|message| message.address.as_str())
+        } else {
+            selected_email.as_ref().map(|email| email.address.as_str())
+        };
+        let selected_avatar =
+            selected_address.and_then(|address| state.sender_avatars.images_for(address));
+        let selected_icon = selected_domain.as_deref().and_then(|domain| {
+            conversation_favicon(&favicon_icons, &state.conversation_messages, domain)
+        });
+        apply_selected_avatar(&ReaderRef::main(app), selected_avatar, selected_icon);
+    }
     let conversation_projection = {
         let state = state.borrow();
         (state.conversation_owner_id == selected_id && !state.conversation_messages.is_empty())
@@ -1559,6 +1673,7 @@ pub(super) fn refresh_rows_only(
                         &state.conversation_messages,
                         state.conversation_selected_index,
                         &favicon_icons,
+                        Some(&state.sender_avatars),
                         &kept,
                     ),
                     Rc::clone(&state.conversation_rows),
@@ -1566,14 +1681,10 @@ pub(super) fn refresh_rows_only(
             })
     };
     if let Some((thread_rows, rows)) = conversation_projection {
-        reconcile_model_rows_by(
-            &rows,
-            thread_rows,
-            |row| row.index,
-            PartialEq::eq,
-        );
+        reconcile_model_rows_by(&rows, thread_rows, |row| row.index, PartialEq::eq);
     }
     schedule_favicon_fetches(app, state, runtime, &visible_domains);
+    schedule_sender_avatar_fetches(app, state, runtime, visible_addresses);
     // Conversation windows show the labels the list's rows have now.
     #[cfg(desktop)]
     crate::reader_window::list_changed();
@@ -1749,6 +1860,38 @@ pub(super) fn schedule_favicon_fetches(
     }
 }
 
+pub(super) fn schedule_sender_avatar_fetches(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+    visible_addresses: Vec<(String, i64)>,
+) {
+    if !app.get_show_avatars() {
+        return;
+    }
+    let pixel_sides = (
+        physical_pixel_side(SENDER_AVATAR_SMALL_SIDE, app.window().scale_factor()),
+        physical_pixel_side(SENDER_AVATAR_REGULAR_SIDE, app.window().scale_factor()),
+    );
+    let mut addresses = visible_addresses;
+    {
+        let state = state.borrow();
+        addresses.extend(
+            state
+                .conversation_messages
+                .iter()
+                .map(|message| (message.address.clone(), message.account_id)),
+        );
+    }
+    let mut state = state.borrow_mut();
+    let Some(core) = state.core.clone() else {
+        return;
+    };
+    state
+        .sender_avatars
+        .schedule(&core, runtime, addresses, pixel_sides);
+}
+
 pub(super) fn schedule_profile_avatar_fetches(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
@@ -1918,7 +2061,10 @@ pub(super) fn make_mailbox_rows(
                 can_hide: mailbox.can_hide,
                 label_has_emoji: contains_emoji(&mailbox.label),
                 label: mailbox.label.clone().into(),
-                scope: mailbox.scope.map(slint::SharedString::from).unwrap_or_default(),
+                scope: mailbox
+                    .scope
+                    .map(slint::SharedString::from)
+                    .unwrap_or_default(),
                 context: mailbox.context.clone().into(),
                 detail: mailbox.detail.clone().into(),
                 avatar: mailbox.avatar.clone().into(),
@@ -2198,6 +2344,7 @@ mod tests {
                 Some(selected),
                 &HashSet::new(),
                 &HashMap::new(),
+                None,
                 &[],
                 &presentation,
             )
@@ -2229,6 +2376,35 @@ mod tests {
     }
 
     #[test]
+    fn a_brand_icon_gives_way_when_one_domain_has_two_people() {
+        let icon = FaviconImage {
+            width: 1,
+            height: 1,
+            pixels: vec![0, 0, 0, 255].into(),
+        };
+        let icons = HashMap::from([(
+            "example.com".to_owned(),
+            FaviconImages {
+                small: icon.clone(),
+                regular: icon,
+            },
+        )]);
+        let person = |id, address: &str| {
+            let mut message = message(id);
+            message.address = address.into();
+            message.domain = "example.com".into();
+            message
+        };
+        let anna = person(1, "anna@example.com");
+        let boris = person(2, "boris@example.com");
+        assert!(conversation_favicon(&icons, &[anna.clone()], "example.com").is_some());
+        assert!(conversation_favicon(&icons, &[anna.clone(), boris], "example.com").is_none());
+        // One person writing under another case of their address keeps it.
+        let same_person = person(3, "Anna@Example.COM");
+        assert!(conversation_favicon(&icons, &[anna, same_person], "example.com").is_some());
+    }
+
+    #[test]
     fn browsing_keeps_only_the_selected_body_in_memory() {
         let mut rows: Vec<_> = (0..100).map(message).collect();
         for id in 0..100 {
@@ -2255,7 +2431,7 @@ mod tests {
         sent.preview = "Tuesday works for me.".into();
         sent.is_outgoing = true;
 
-        let rows = make_thread_rows(&[received, sent], 1, &HashMap::new(), &[]);
+        let rows = make_thread_rows(&[received, sent], 1, &HashMap::new(), None, &[]);
 
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].sender, "Maya");
@@ -2401,6 +2577,7 @@ mod tests {
             None,
             &HashSet::new(),
             &HashMap::new(),
+            None,
             &[],
             &presentation,
         );
@@ -2464,7 +2641,10 @@ mod tests {
         let filtered = filtered_messages(&messages, Scope::UNIFIED_INBOX, "", "All mail", None);
         assert_eq!(filtered.len(), 1);
         assert!(std::ptr::eq(filtered[0], &messages[0]));
-        assert_eq!(filtered[0].html.as_ref().unwrap().as_ptr(), messages[0].html.as_ref().unwrap().as_ptr());
+        assert_eq!(
+            filtered[0].html.as_ref().unwrap().as_ptr(),
+            messages[0].html.as_ref().unwrap().as_ptr()
+        );
     }
 
     #[test]
@@ -2653,11 +2833,20 @@ mod tests {
         let order = [10, 20, 30, 40];
         let visible = |ids: &[i32]| ids.iter().copied().collect::<HashSet<_>>();
 
-        assert_eq!(successor_selection(&order, 20, &visible(&[10, 30, 40])), Some(30));
+        assert_eq!(
+            successor_selection(&order, 20, &visible(&[10, 30, 40])),
+            Some(30)
+        );
         // Rows removed in the same batch are skipped.
-        assert_eq!(successor_selection(&order, 20, &visible(&[10, 40])), Some(40));
+        assert_eq!(
+            successor_selection(&order, 20, &visible(&[10, 40])),
+            Some(40)
+        );
         // The last row falls back to the nearest row above it.
-        assert_eq!(successor_selection(&order, 40, &visible(&[10, 20])), Some(20));
+        assert_eq!(
+            successor_selection(&order, 40, &visible(&[10, 20])),
+            Some(20)
+        );
         assert_eq!(successor_selection(&order, 20, &visible(&[])), None);
         assert_eq!(successor_selection(&order, 99, &visible(&[10])), None);
     }
@@ -2668,6 +2857,7 @@ mod tests {
             None,
             &HashSet::new(),
             &HashMap::new(),
+            None,
             &[],
             &AccountPresentationSettings::default(),
         )
@@ -2847,6 +3037,7 @@ mod tests {
             None,
             &HashSet::new(),
             &HashMap::new(),
+            None,
             &labels,
             &AccountPresentationSettings::default(),
         );

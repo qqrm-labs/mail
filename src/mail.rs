@@ -2664,6 +2664,17 @@ impl CoreMailSource {
             .await
             .map_err(|e| e.to_string())
     }
+    /// The sender's photo from the address book or the mail server.
+    pub async fn sender_photo(
+        &self,
+        account_id: i64,
+        email: String,
+    ) -> Result<Option<Vec<u8>>, String> {
+        self.core
+            .sender_photo(account_id, email)
+            .await
+            .map_err(|e| e.to_string())
+    }
     pub async fn resolve_contact_conflict(
         &self,
         id: i64,
@@ -4813,13 +4824,10 @@ fn detail_to_message(row: &MailMessage, message: &MessageDetail, body_loaded: bo
         can_block: !message.is_draft && !message.is_outgoing && message.from.email.contains('@'),
         sender_blocked: message.sender_blocked,
         invitation: None,
-        receipt: message
-            .receipt_request
-            .clone()
-            .map(|request| ReceiptAsk {
-                message_id: message.id,
-                request,
-            }),
+        receipt: message.receipt_request.clone().map(|request| ReceiptAsk {
+            message_id: message.id,
+            request,
+        }),
         returned_receipts: message.returned_receipts.clone(),
         verification_code: row.verification_code.clone(),
         account_uses_labels: row.account_uses_labels,

@@ -23,6 +23,8 @@ export global ReaderUi {
     in property <int> selected_avatar_tone: 0;
     in property <image> selected_favicon;
     in property <bool> selected_has_favicon: false;
+    in property <image> selected_avatar;
+    in property <bool> selected_has_avatar: false;
     in property <string> selected_plain_text: "";
     in property <string> selected_source: "";
     in property <string> selected_text: "";
@@ -85,6 +87,8 @@ export component BoundReadingPane inherits MailReadingPane {
     selected_avatar_tone: ReaderUi.selected_avatar_tone;
     selected_favicon: ReaderUi.selected_favicon;
     selected_has_favicon: ReaderUi.selected_has_favicon;
+    selected_avatar: ReaderUi.selected_avatar;
+    selected_has_avatar: ReaderUi.selected_has_avatar;
     selected_plain_text: ReaderUi.selected_plain_text;
     selected_source: ReaderUi.selected_source;
     selected_text: ReaderUi.selected_text;
