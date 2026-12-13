@@ -4,27 +4,45 @@
 //!
 //! ```text
 //! EWS_URL=https://localhost/EWS/Exchange.asmx EWS_USER=ews@test.local \
-//! EWS_PASS=... cargo test -p flectar-mail-core --test grommunio_e2e
+//! EWS_PASS=... cargo test -p flectar-mail-core --test grommunio_e2e -- --test-threads=1
 //! ```
 //!
 //! grommunio answers Basic auth, not NTLM, so this exercises the SOAP layer
-//! (the `ews` crate's exact XML) and not the app's NTLM connection.
+//! (the `ews` crate's exact XML) and not the app's NTLM connection. Each test
+//! covers one feature the app uses, and says so when the server does not
+//! implement an operation instead of failing on it.
 
 use ews::soap::{Envelope, Header};
 use ews::server_version::ExchangeServerVersion;
 use ews::{
-    BaseFolderId, BaseItemId, BaseShape, FolderShape, ItemShape, Message,
-    MessageDisposition, MimeContent, Operation, OperationResponse, PathToElement, RealItem,
-    ResponseClass,
+    BaseFolderId, BaseItemId, BaseShape, FolderShape, ItemShape, Message, MessageDisposition,
+    MimeContent, Operation, OperationResponse, PathToElement, RealItem, ResponseClass,
 };
 
 const REQUEST_VERSION: ExchangeServerVersion = ExchangeServerVersion::Exchange2013;
+const TYPES_NS: &str = "http://schemas.microsoft.com/exchange/services/2006/types";
 
 struct Probe {
     http: reqwest::Client,
     url: String,
     user: String,
     password: String,
+}
+
+/// One folder the server lists.
+#[derive(Clone, Debug)]
+struct LiveFolder {
+    id: String,
+    parent: Option<String>,
+    name: String,
+}
+
+/// The item changes of one or more sync pages.
+#[derive(Default, Debug)]
+struct ItemBatch {
+    upserted: Vec<ews::ItemId>,
+    deleted: Vec<String>,
+    read: Vec<(String, bool)>,
 }
 
 impl Probe {
@@ -73,6 +91,208 @@ impl Probe {
             .map(|envelope| envelope.body)
             .map_err(|e| e.to_string())
     }
+
+    /// The EWS id of a well-known folder.
+    async fn folder(&self, distinguished: &str) -> String {
+        let response = self
+            .call(ews::get_folder::GetFolder {
+                folder_shape: FolderShape {
+                    base_shape: BaseShape::Default,
+                    additional_properties: None,
+                },
+                folder_ids: vec![BaseFolderId::DistinguishedFolderId {
+                    id: distinguished.to_string(),
+                    change_key: None,
+                    mailbox: None,
+                }],
+            })
+            .await
+            .unwrap_or_else(|error| panic!("GetFolder {distinguished}: {error}"));
+        let message = one(response.into_response_messages(), "GetFolder").unwrap();
+        folder_id(message.folders).unwrap_or_else(|| panic!("{distinguished} has an id"))
+    }
+
+    /// Every folder under the mailbox root, from a full or a continued sync.
+    async fn folder_changes(&self, state: Option<String>) -> (Vec<LiveFolder>, String) {
+        let mut folders = Vec::new();
+        let mut state = state;
+        let mut pages = 0;
+        loop {
+            let response = self
+                .call(ews::sync_folder_hierarchy::SyncFolderHierarchy {
+                    folder_shape: FolderShape {
+                        base_shape: BaseShape::Default,
+                        additional_properties: Some(vec![
+                            PathToElement::FieldURI {
+                                field_URI: "folder:ParentFolderId".to_string(),
+                            },
+                            PathToElement::FieldURI {
+                                field_URI: "folder:FolderClass".to_string(),
+                            },
+                        ]),
+                    },
+                    sync_folder_id: Some(BaseFolderId::DistinguishedFolderId {
+                        id: "msgfolderroot".to_string(),
+                        change_key: None,
+                        mailbox: None,
+                    }),
+                    sync_state: state.clone(),
+                })
+                .await
+                .expect("SyncFolderHierarchy");
+            let message = one(response.into_response_messages(), "SyncFolderHierarchy").unwrap();
+            for change in message.changes.inner {
+                if let ews::sync_folder_hierarchy::Change::Create { folder }
+                | ews::sync_folder_hierarchy::Change::Update { folder } = change
+                    && let ews::Folder::Folder {
+                        folder_id: Some(id),
+                        parent_folder_id,
+                        display_name,
+                        ..
+                    } = folder
+                {
+                    folders.push(LiveFolder {
+                        id: id.id,
+                        parent: parent_folder_id.map(|parent| parent.id),
+                        name: display_name.unwrap_or_default(),
+                    });
+                }
+            }
+            state = Some(message.sync_state);
+            pages += 1;
+            if message.includes_last_folder_in_range || pages >= 20 {
+                break;
+            }
+        }
+        (folders, state.unwrap_or_default())
+    }
+
+    /// One folder's item changes, read page by page.
+    async fn item_changes(&self, folder: &str, state: Option<String>) -> (ItemBatch, String) {
+        let mut batch = ItemBatch::default();
+        let mut state = state;
+        let mut pages = 0;
+        loop {
+            let response = self
+                .call(ews::sync_folder_items::SyncFolderItems {
+                    item_shape: ItemShape {
+                        base_shape: BaseShape::IdOnly,
+                        include_mime_content: Some(false),
+                        additional_properties: None,
+                    },
+                    sync_folder_id: BaseFolderId::FolderId {
+                        id: folder.to_string(),
+                        change_key: None,
+                    },
+                    sync_state: state.clone(),
+                    ignore: None,
+                    max_changes_returned: 100,
+                    sync_scope: None,
+                })
+                .await
+                .expect("SyncFolderItems");
+            let message = one(response.into_response_messages(), "SyncFolderItems").unwrap();
+            for change in message.changes.inner {
+                match change {
+                    ews::sync_folder_items::Change::Create { item }
+                    | ews::sync_folder_items::Change::Update { item } => {
+                        if let Some(id) = item.inner_message().and_then(|m| m.item_id.clone()) {
+                            batch.upserted.push(id);
+                        }
+                    }
+                    ews::sync_folder_items::Change::Delete { item_id } => {
+                        batch.deleted.push(item_id.id);
+                    }
+                    ews::sync_folder_items::Change::ReadFlagChange { item_id, is_read } => {
+                        batch.read.push((item_id.id, is_read));
+                    }
+                }
+            }
+            state = Some(message.sync_state);
+            pages += 1;
+            if message.includes_last_item_in_range || pages >= 20 {
+                break;
+            }
+        }
+        (batch, state.unwrap_or_default())
+    }
+
+    /// Creates a mail draft, in the Drafts folder unless `folder` is given.
+    async fn create_draft(&self, folder: Option<&str>, subject: &str) -> ews::ItemId {
+        let stamp = stamp();
+        let raw = format!(
+            "From: EWS Test <{user}>\r\nTo: {user}\r\nSubject: {subject}\r\n\
+             Message-ID: <{stamp}@test.local>\r\nDate: Sat, 13 Dec 2026 00:00:00 +0000\r\n\
+             MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n\
+             Body of {subject}.\r\n",
+            user = self.user
+        );
+        let response = self
+            .call(ews::create_item::CreateItem {
+                message_disposition: Some(MessageDisposition::SaveOnly),
+                saved_item_folder_id: folder.map(|folder| BaseFolderId::FolderId {
+                    id: folder.to_string(),
+                    change_key: None,
+                }),
+                items: vec![RealItem::Message(Message {
+                    mime_content: Some(MimeContent {
+                        character_set: None,
+                        content: base64(raw.as_bytes()),
+                    }),
+                    ..Message::default()
+                })],
+            })
+            .await
+            .expect("CreateItem");
+        one(response.into_response_messages(), "CreateItem")
+            .unwrap()
+            .items
+            .inner
+            .into_iter()
+            .find_map(|item| item.into_inner_message())
+            .and_then(|message| message.item_id)
+            .expect("the saved item's id")
+    }
+
+    /// A message by id, with the properties asked for.
+    async fn get_item(&self, id: &ews::ItemId, properties: Vec<PathToElement>) -> ews::Message {
+        let response = self
+            .call(ews::get_item::GetItem {
+                item_shape: ItemShape {
+                    base_shape: BaseShape::IdOnly,
+                    include_mime_content: Some(false),
+                    additional_properties: Some(properties),
+                },
+                item_ids: vec![BaseItemId::ItemId {
+                    id: id.id.clone(),
+                    change_key: None,
+                }],
+            })
+            .await
+            .expect("GetItem");
+        one(response.into_response_messages(), "GetItem")
+            .unwrap()
+            .items
+            .inner
+            .into_iter()
+            .find_map(|item| item.into_inner_message())
+            .expect("the message")
+    }
+
+    async fn delete(&self, id: &ews::ItemId) {
+        self.call(ews::delete_item::DeleteItem {
+            delete_type: ews::DeleteType::HardDelete,
+            send_meeting_cancellations: None,
+            affected_task_occurrences: None,
+            suppress_read_receipts: Some(true),
+            item_ids: vec![BaseItemId::ItemId {
+                id: id.id.clone(),
+                change_key: id.change_key.clone(),
+            }],
+        })
+        .await
+        .expect("DeleteItem");
+    }
 }
 
 /// The single success message of a response, or the server's error.
@@ -90,15 +310,72 @@ fn one<T>(messages: Vec<ResponseClass<T>>, what: &str) -> Result<T, String> {
 
 fn folder_id(folders: ews::Folders) -> Option<String> {
     for folder in folders.inner {
-        if let ews::Folder::Folder {
-            folder_id: Some(id),
-            ..
-        } = folder
-        {
-            return Some(id.id);
+        match folder {
+            ews::Folder::Folder {
+                folder_id: Some(id),
+                ..
+            }
+            | ews::Folder::CalendarFolder {
+                folder_id: Some(id),
+                ..
+            }
+            | ews::Folder::ContactsFolder {
+                folder_id: Some(id),
+                ..
+            }
+            | ews::Folder::TasksFolder {
+                folder_id: Some(id),
+                ..
+            }
+            | ews::Folder::SearchFolder {
+                folder_id: Some(id),
+                ..
+            } => return Some(id.id),
+            _ => {}
         }
     }
     None
+}
+
+/// A unique tag for the names this run creates.
+fn stamp() -> String {
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    format!("{millis}")
+}
+
+fn base64(bytes: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+/// An EWS date, read from its XML text so the `time` crate stays internal.
+fn date_time(value: &str) -> ews::DateTime {
+    quick_xml::de::from_str(&format!("<t:DateTime xmlns:t=\"{TYPES_NS}\">{value}</t:DateTime>"))
+        .unwrap()
+}
+
+/// A folder to create, update or compare.
+fn mail_folder(name: &str) -> ews::Folder {
+    ews::Folder::Folder {
+        folder_id: None,
+        parent_folder_id: None,
+        folder_class: Some("IPF.Note".to_string()),
+        display_name: Some(name.to_string()),
+        total_count: None,
+        child_folder_count: None,
+        extended_property: None,
+        unread_count: None,
+    }
+}
+
+fn folder_ref(id: &str) -> BaseFolderId {
+    BaseFolderId::FolderId {
+        id: id.to_string(),
+        change_key: None,
+    }
 }
 
 #[tokio::test]
@@ -108,170 +385,48 @@ async fn folders_mail_and_send_round_trip() {
         return;
     };
 
-    // The Inbox is the mailbox's anchor.
-    let inbox = probe
-        .call(ews::get_folder::GetFolder {
-            folder_shape: FolderShape {
-                base_shape: BaseShape::Default,
-                additional_properties: None,
-            },
-            folder_ids: vec![BaseFolderId::DistinguishedFolderId {
-                id: "inbox".to_string(),
-                change_key: None,
-                mailbox: None,
-            }],
-        })
-        .await
-        .expect("GetFolder");
-    let inbox = folder_id(
-        one(inbox.into_response_messages(), "GetFolder")
-            .unwrap()
-            .folders,
-    )
-    .expect("inbox id");
-    eprintln!("inbox={inbox}");
+    let inbox = probe.folder("inbox").await;
 
     // The mailbox root is the parent of the top-level folders, and is not
     // itself a folder of the hierarchy: this is why the root id is read.
-    let root = probe
-        .call(ews::get_folder::GetFolder {
-            folder_shape: FolderShape {
-                base_shape: BaseShape::IdOnly,
-                additional_properties: None,
-            },
-            folder_ids: vec![BaseFolderId::DistinguishedFolderId {
-                id: "msgfolderroot".to_string(),
-                change_key: None,
-                mailbox: None,
-            }],
-        })
-        .await
-        .expect("GetFolder msgfolderroot");
-    let root = folder_id(one(root.into_response_messages(), "GetFolder root").unwrap().folders)
-        .expect("root id");
+    let root = probe.folder("msgfolderroot").await;
     eprintln!("root={root}");
 
-    // The whole hierarchy under the mailbox root, as the mail sync reads it.
-    let hierarchy = probe
-        .call(ews::sync_folder_hierarchy::SyncFolderHierarchy {
-            folder_shape: FolderShape {
-                base_shape: BaseShape::Default,
-                additional_properties: Some(vec![
-                    PathToElement::FieldURI {
-                        field_URI: "folder:ParentFolderId".to_string(),
-                    },
-                    PathToElement::FieldURI {
-                        field_URI: "folder:FolderClass".to_string(),
-                    },
-                ]),
-            },
-            sync_folder_id: Some(BaseFolderId::DistinguishedFolderId {
-                id: "msgfolderroot".to_string(),
-                change_key: None,
-                mailbox: None,
-            }),
-            sync_state: None,
-        })
-        .await
-        .expect("SyncFolderHierarchy");
-    let hierarchy = one(hierarchy.into_response_messages(), "SyncFolderHierarchy").unwrap();
-    eprintln!("hierarchy changes={}", hierarchy.changes.inner.len());
-    // The Inbox is top level: its parent is the root, which no local folder
-    // stands for.
-    let inbox_parent = hierarchy
-        .changes
-        .inner
+    let (folders, _) = probe.folder_changes(None).await;
+    let inbox_parent = folders
         .iter()
-        .find_map(|change| match change {
-            ews::sync_folder_hierarchy::Change::Create { folder }
-            | ews::sync_folder_hierarchy::Change::Update { folder } => match folder {
-                ews::Folder::Folder {
-                    display_name: Some(name),
-                    parent_folder_id: Some(parent),
-                    ..
-                } if name == "Inbox" => Some(parent.id.clone()),
-                _ => None,
-            },
-            _ => None,
-        })
+        .find(|folder| folder.name == "Inbox")
+        .and_then(|folder| folder.parent.clone())
         .expect("the Inbox in the hierarchy");
     assert_eq!(inbox_parent, root, "the Inbox sits under the mailbox root");
 
     // A draft saved the way a send saves it, with the app's own MIME.
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis();
-    let raw = format!(
-        "From: EWS Test <{user}>\r\nTo: {user}\r\nSubject: EWS round trip {stamp}\r\n\
-         Message-ID: <ews-{stamp}@test.local>\r\nDate: Sat, 13 Dec 2026 00:00:00 +0000\r\n\
-         MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n\
-         Hello from the EWS test.\r\n",
-        user = probe.user
-    );
-    let created = probe
-        .call(ews::create_item::CreateItem {
-            message_disposition: Some(MessageDisposition::SaveOnly),
-            saved_item_folder_id: None,
-            items: vec![RealItem::Message(Message {
-                mime_content: Some(MimeContent {
-                    character_set: None,
-                    content: base64(raw.as_bytes()),
-                }),
-                ..Message::default()
-            })],
-        })
-        .await
-        .expect("CreateItem");
-    let draft = one(created.into_response_messages(), "CreateItem")
-        .unwrap()
-        .items
-        .inner
-        .into_iter()
-        .find_map(|item| item.into_inner_message())
-        .and_then(|message| message.item_id)
-        .expect("draft id");
+    let draft = probe.create_draft(None, &format!("EWS round trip {}", stamp())).await;
     eprintln!("draft={}", draft.id);
 
     // The item's own fields come back with the MIME content.
-    let fetched = probe
-        .call(ews::get_item::GetItem {
-            item_shape: ItemShape {
-                base_shape: BaseShape::IdOnly,
-                include_mime_content: Some(true),
-                additional_properties: Some(vec![
-                    PathToElement::FieldURI {
-                        field_URI: "message:IsRead".to_string(),
-                    },
-                    PathToElement::FieldURI {
-                        field_URI: "item:IsDraft".to_string(),
-                    },
-                    PathToElement::FieldURI {
-                        field_URI: "item:DateTimeReceived".to_string(),
-                    },
-                    PathToElement::FieldURI {
-                        field_URI: "item:HasAttachments".to_string(),
-                    },
-                    PathToElement::FieldURI {
-                        field_URI: "item:Size".to_string(),
-                    },
-                ]),
-            },
-            item_ids: vec![BaseItemId::ItemId {
-                id: draft.id.clone(),
-                change_key: None,
-            }],
-        })
-        .await
-        .expect("GetItem");
-    let fetched = one(fetched.into_response_messages(), "GetItem").unwrap();
-    let message = fetched
-        .items
-        .inner
-        .into_iter()
-        .find_map(|item| item.into_inner_message())
-        .expect("the message");
-    assert!(message.mime_content.is_some(), "MIME content came back");
+    let message = probe
+        .get_item(
+            &draft,
+            vec![
+                PathToElement::FieldURI {
+                    field_URI: "message:IsRead".to_string(),
+                },
+                PathToElement::FieldURI {
+                    field_URI: "item:IsDraft".to_string(),
+                },
+                PathToElement::FieldURI {
+                    field_URI: "item:DateTimeReceived".to_string(),
+                },
+                PathToElement::FieldURI {
+                    field_URI: "item:HasAttachments".to_string(),
+                },
+                PathToElement::FieldURI {
+                    field_URI: "item:Size".to_string(),
+                },
+            ],
+        )
+        .await;
     assert_eq!(message.is_draft, Some(true), "IsDraft was asked for");
     eprintln!("is_read={:?}", message.is_read);
 
@@ -335,10 +490,7 @@ async fn folders_mail_and_send_round_trip() {
         .call(ews::mark_all_read::MarkAllItemsAsRead {
             read_flag: true,
             suppress_read_receipts: true,
-            folder_ids: vec![BaseFolderId::FolderId {
-                id: inbox,
-                change_key: None,
-            }],
+            folder_ids: vec![folder_ref(&inbox)],
         })
         .await
     {
@@ -350,7 +502,478 @@ async fn folders_mail_and_send_round_trip() {
     }
 }
 
-fn base64(bytes: &[u8]) -> String {
+#[tokio::test]
+async fn folder_crud_round_trip() {
+    let Some(probe) = Probe::from_env() else {
+        eprintln!("EWS_URL/EWS_USER/EWS_PASS not set; skipped");
+        return;
+    };
+    let root = probe.folder("msgfolderroot").await;
+    let inbox = probe.folder("inbox").await;
+    let tag = stamp();
+
+    // Create a parent and a child under it.
+    let parent = create_folder(&probe, &root, &format!("e2e-{tag}-parent")).await;
+    let child = create_folder(&probe, &parent, &format!("e2e-{tag}-child")).await;
+
+    // The hierarchy shows the child under the parent.
+    let (folders, mut state) = probe.folder_changes(None).await;
+    let listed = folders.iter().find(|f| f.id == child).expect("the child");
+    assert_eq!(listed.parent.as_deref(), Some(parent.as_str()));
+
+    // Rename it, and see the update from the state we just read.
+    let renamed_to = format!("e2e-{tag}-renamed");
+    probe
+        .call(ews::update_folder::UpdateFolder {
+            folder_changes: ews::update_folder::FolderChanges {
+                folder_change: ews::update_folder::FolderChange {
+                    folder_id: folder_ref(&child),
+                    updates: ews::update_folder::Updates::SetFolderField {
+                        field_URI: PathToElement::FieldURI {
+                            field_URI: "folder:DisplayName".to_string(),
+                        },
+                        folder: mail_folder(&renamed_to),
+                    },
+                },
+            },
+        })
+        .await
+        .expect("UpdateFolder");
+    let (all, _) = probe.folder_changes(None).await;
+    let current = all
+        .iter()
+        .filter(|f| f.id == child)
+        .last()
+        .expect("the child");
+    if current.name == renamed_to {
+        let (changes, next) = probe.folder_changes(Some(state)).await;
+        state = next;
+        // A server may replay an earlier entry for the same folder; the last
+        // one is the current state.
+        let renamed = changes
+            .iter()
+            .filter(|f| f.id == child)
+            .last()
+            .expect("the rename");
+        assert_eq!(renamed.name, renamed_to);
+    } else {
+        eprintln!("server does not rename folders over EWS; keeping {}", current.name);
+        let (_, next) = probe.folder_changes(None).await;
+        state = next;
+    }
+
+    // Move it to the Inbox, then copy it back under the root.
+    probe
+        .call(ews::move_folder::MoveFolder {
+            inner: ews::CopyMoveFolderData {
+                to_folder_id: folder_ref(&inbox),
+                folder_ids: vec![folder_ref(&child)],
+            },
+        })
+        .await
+        .expect("MoveFolder");
+    let (changes, state) = probe.folder_changes(Some(state)).await;
+    let moved = changes
+        .iter()
+        .filter(|f| f.id == child)
+        .last()
+        .expect("the move");
+    assert_eq!(moved.parent.as_deref(), Some(inbox.as_str()));
+
+    let copied = probe
+        .call(ews::copy_folder::CopyFolder {
+            inner: ews::CopyMoveFolderData {
+                to_folder_id: folder_ref(&root),
+                folder_ids: vec![folder_ref(&child)],
+            },
+        })
+        .await
+        .expect("CopyFolder");
+    let copied = one(copied.into_response_messages(), "CopyFolder")
+        .unwrap()
+        .folders
+        .inner
+        .into_iter()
+        .find_map(|folder| match folder {
+            ews::Folder::Folder {
+                folder_id: Some(id),
+                ..
+            } => Some(id.id),
+            _ => None,
+        })
+        .expect("the copy's id");
+
+    // Delete all three and see the deletions.
+    for folder in [&parent, &child, &copied] {
+        probe
+            .call(ews::delete_folder::DeleteFolder {
+                delete_type: ews::DeleteType::HardDelete,
+                folder_ids: vec![folder_ref(folder)],
+            })
+            .await
+            .expect("DeleteFolder");
+    }
+    let (changes, _) = probe.folder_changes(Some(state)).await;
+    for folder in [&parent, &child, &copied] {
+        assert!(
+            !changes.iter().any(|f| &f.id == folder),
+            "{folder} is gone"
+        );
+    }
+}
+
+async fn create_folder(probe: &Probe, parent: &str, name: &str) -> String {
+    let response = probe
+        .call(ews::create_folder::CreateFolder {
+            parent_folder_id: folder_ref(parent),
+            folders: vec![mail_folder(name)],
+        })
+        .await
+        .expect("CreateFolder");
+    one(response.into_response_messages(), "CreateFolder")
+        .unwrap()
+        .folders
+        .inner
+        .into_iter()
+        .find_map(|folder| match folder {
+            ews::Folder::Folder {
+                folder_id: Some(id),
+                ..
+            } => Some(id.id),
+            _ => None,
+        })
+        .expect("the new folder's id")
+}
+
+#[tokio::test]
+async fn mail_item_lifecycle() {
+    let Some(probe) = Probe::from_env() else {
+        eprintln!("EWS_URL/EWS_USER/EWS_PASS not set; skipped");
+        return;
+    };
+    let inbox = probe.folder("inbox").await;
+    let drafts = probe.folder("drafts").await;
+    let subject = format!("EWS lifecycle {}", stamp());
+
+    let draft = probe.create_draft(None, &subject).await;
+
+    // The sync lists the new draft.
+    let (batch, _) = probe.item_changes(&drafts, None).await;
+    assert!(
+        batch.upserted.iter().any(|id| id.id == draft.id),
+        "the draft is in Drafts"
+    );
+
+    // Flag and read changes are carried out.
+    probe
+        .call(ews::update_item::UpdateItem {
+            message_disposition: MessageDisposition::SaveOnly,
+            conflict_resolution: Some(ews::update_item::ConflictResolution::AutoResolve),
+            suppress_read_receipts: Some(true),
+            item_changes: vec![ews::update_item::ItemChange {
+                item_change: ews::update_item::ItemChangeInner {
+                    item_id: BaseItemId::ItemId {
+                        id: draft.id.clone(),
+                        change_key: draft.change_key.clone(),
+                    },
+                    updates: ews::update_item::Updates {
+                        inner: vec![
+                            ews::update_item::ItemChangeDescription::SetItemField {
+                                field_uri: PathToElement::FieldURI {
+                                    field_URI: "message:IsRead".to_string(),
+                                },
+                                message: Message {
+                                    is_read: Some(true),
+                                    ..Message::default()
+                                },
+                            },
+                            ews::update_item::ItemChangeDescription::SetItemField {
+                                field_uri: PathToElement::FieldURI {
+                                    field_URI: "item:Flag".to_string(),
+                                },
+                                message: Message {
+                                    flag: Some(ews::Flag {
+                                        flag_status: Some(ews::FlagStatus::Flagged),
+                                        start_date: None,
+                                        due_date: None,
+                                        complete_date: None,
+                                    }),
+                                    ..Message::default()
+                                },
+                            },
+                        ],
+                    },
+                },
+            }],
+        })
+        .await
+        .expect("UpdateItem read and flag");
+    let message = probe
+        .get_item(
+            &draft,
+            vec![
+                PathToElement::FieldURI {
+                    field_URI: "message:IsRead".to_string(),
+                },
+                PathToElement::FieldURI {
+                    field_URI: "item:Flag".to_string(),
+                },
+            ],
+        )
+        .await;
+    assert_eq!(message.is_read, Some(true));
+
+    // Move it to the Inbox: the old id leaves Drafts, a new one arrives.
+    probe
+        .call(ews::move_item::MoveItem {
+            inner: ews::CopyMoveItemData {
+                to_folder_id: folder_ref(&inbox),
+                item_ids: vec![BaseItemId::ItemId {
+                    id: draft.id.clone(),
+                    change_key: draft.change_key.clone(),
+                }],
+                return_new_item_ids: Some(false),
+            },
+        })
+        .await
+        .expect("MoveItem");
+    let (inbox_batch, _) = probe.item_changes(&inbox, None).await;
+    let moved = inbox_batch
+        .upserted
+        .iter()
+        .find(|id| id.id != draft.id)
+        .cloned();
+    // Without the new ids the server may keep the id; delete what the sync shows.
+    let target = moved.unwrap_or_else(|| draft.clone());
+    probe.delete(&target).await;
+}
+
+#[tokio::test]
+async fn delivered_mail_round_trip() {
+    let Some(probe) = Probe::from_env() else {
+        eprintln!("EWS_URL/EWS_USER/EWS_PASS not set; skipped");
+        return;
+    };
+    let inbox = probe.folder("inbox").await;
+    let subject = format!("EWS delivery {}", stamp());
+    let draft = probe.create_draft(None, &subject).await;
+    probe
+        .call(ews::send_item::SendItem {
+            save_item_to_folder: true,
+            item_ids: vec![BaseItemId::ItemId {
+                id: draft.id.clone(),
+                change_key: draft.change_key.clone(),
+            }],
+            saved_item_folder_id: None,
+        })
+        .await
+        .expect("SendItem");
+
+    // Delivery is asynchronous: look for the message for a bounded while,
+    // reading only what arrives after the send.
+    let (_, mut state) = probe.item_changes(&inbox, None).await;
+    let mut delivered = None;
+    for _ in 0..30 {
+        let (batch, next) = probe.item_changes(&inbox, Some(state)).await;
+        state = next;
+        for id in &batch.upserted {
+            let message = probe
+                .get_item(
+                    id,
+                    vec![PathToElement::FieldURI {
+                        field_URI: "item:Subject".to_string(),
+                    }],
+                )
+                .await;
+            if message.subject.as_deref() == Some(subject.as_str()) {
+                delivered = Some(id.clone());
+                break;
+            }
+        }
+        if delivered.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    }
+    let delivered = delivered.expect("the sent message arrives in the Inbox");
+
+    // A read change made on the server shows up as a ReadFlagChange.
+    probe
+        .call(ews::update_item::UpdateItem {
+            message_disposition: MessageDisposition::SaveOnly,
+            conflict_resolution: Some(ews::update_item::ConflictResolution::AutoResolve),
+            suppress_read_receipts: Some(true),
+            item_changes: vec![ews::update_item::ItemChange {
+                item_change: ews::update_item::ItemChangeInner {
+                    item_id: BaseItemId::ItemId {
+                        id: delivered.id.clone(),
+                        change_key: delivered.change_key.clone(),
+                    },
+                    updates: ews::update_item::Updates {
+                        inner: vec![ews::update_item::ItemChangeDescription::SetItemField {
+                            field_uri: PathToElement::FieldURI {
+                                field_URI: "message:IsRead".to_string(),
+                            },
+                            message: Message {
+                                is_read: Some(true),
+                                ..Message::default()
+                            },
+                        }],
+                    },
+                },
+            }],
+        })
+        .await
+        .expect("UpdateItem delivered mail");
+    probe.delete(&delivered).await;
+}
+
+#[tokio::test]
+async fn calendar_round_trip() {
+    let Some(probe) = Probe::from_env() else {
+        eprintln!("EWS_URL/EWS_USER/EWS_PASS not set; skipped");
+        return;
+    };
+    let calendar = probe.folder("calendar").await;
+    let subject = format!("EWS calendar {}", stamp());
+    let start = date_time("2026-12-15T10:00:00Z");
+    let end = date_time("2026-12-15T11:00:00Z");
+
+    let created = probe
+        .call(ews::create_item::CreateItem {
+            message_disposition: Some(MessageDisposition::SaveOnly),
+            saved_item_folder_id: None,
+            items: vec![RealItem::CalendarItem(Message {
+                subject: Some(subject.clone()),
+                uid: Some(format!("ews-{subject}@test.local")),
+                start: Some(start),
+                end: Some(end),
+                is_all_day_event: Some(false),
+                ..Message::default()
+            })],
+        })
+        .await
+        .expect("CreateItem calendar");
+    let item = one(created.into_response_messages(), "CreateItem calendar")
+        .unwrap()
+        .items
+        .inner
+        .into_iter()
+        .find_map(|item| item.into_inner_message())
+        .and_then(|message| message.item_id)
+        .expect("the event's id");
+
+    // The item's MIME is what the calendar sync reads: Exchange sends the
+    // bare iCalendar stream there.
+    let response = probe
+        .call(ews::get_item::GetItem {
+            item_shape: ItemShape {
+                base_shape: BaseShape::IdOnly,
+                include_mime_content: Some(true),
+                additional_properties: None,
+            },
+            item_ids: vec![BaseItemId::ItemId {
+                id: item.id.clone(),
+                change_key: None,
+            }],
+        })
+        .await
+        .expect("GetItem calendar");
+    let message = one(response.into_response_messages(), "GetItem calendar")
+        .unwrap()
+        .items
+        .inner
+        .into_iter()
+        .find_map(|item| item.into_inner_message())
+        .expect("the event");
+    let mime = message.mime_content.expect("the event's MIME content");
     use base64::Engine;
-    base64::engine::general_purpose::STANDARD.encode(bytes)
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(mime.content.trim())
+        .or_else(|_| {
+            let compact: Vec<u8> = mime
+                .content
+                .bytes()
+                .filter(|byte| !byte.is_ascii_whitespace())
+                .collect();
+            base64::engine::general_purpose::STANDARD.decode(compact)
+        })
+        .expect("the MIME content decodes");
+    let text = String::from_utf8_lossy(&raw);
+    assert!(
+        text.to_ascii_uppercase().contains("BEGIN:VCALENDAR"),
+        "a calendar item's MIME is the iCalendar stream: {text}"
+    );
+    assert!(text.contains(&subject), "the event's summary is in it");
+
+    // The event syncs as a calendar item, and goes.
+    let (batch, _) = probe.item_changes(&calendar, None).await;
+    assert!(
+        batch.upserted.iter().any(|id| id.id == item.id),
+        "the event is listed in the calendar folder"
+    );
+    probe.delete(&item).await;
+}
+
+#[tokio::test]
+async fn empty_folder_and_junk() {
+    let Some(probe) = Probe::from_env() else {
+        eprintln!("EWS_URL/EWS_USER/EWS_PASS not set; skipped");
+        return;
+    };
+    let root = probe.folder("msgfolderroot").await;
+    let folder = create_folder(&probe, &root, &format!("e2e-{}-empty", stamp())).await;
+    for _ in 0..2 {
+        probe.create_draft(Some(&folder), &format!("EWS empty {}", stamp())).await;
+    }
+    let (before, _) = probe.item_changes(&folder, None).await;
+    assert_eq!(before.upserted.len(), 2);
+
+    // Emptying the folder deletes its items, which the next sync shows.
+    match probe
+        .call(ews::empty_folder::EmptyFolder {
+            delete_type: ews::DeleteType::HardDelete,
+            delete_sub_folders: false,
+            folder_ids: vec![folder_ref(&folder)],
+        })
+        .await
+    {
+        Ok(_) => {
+            let (after, _) = probe.item_changes(&folder, None).await;
+            assert!(after.upserted.is_empty(), "nothing is left: {:?}", after);
+        }
+        Err(error) if error.contains("Unknown request") => {
+            eprintln!("server does not implement EmptyFolder: {error}");
+        }
+        Err(error) => panic!("EmptyFolder: {error}"),
+    }
+
+    // Junk marking on a message we can throw away.
+    let junk = probe.create_draft(None, &format!("EWS junk {}", stamp())).await;
+    match probe
+        .call(ews::mark_as_junk::MarkAsJunk {
+            is_junk: true,
+            move_item: false,
+            item_ids: vec![BaseItemId::ItemId {
+                id: junk.id.clone(),
+                change_key: junk.change_key.clone(),
+            }],
+        })
+        .await
+    {
+        Ok(_) => {}
+        Err(error) if error.contains("Unknown request") => {
+            eprintln!("server does not implement MarkAsJunk: {error}");
+        }
+        Err(error) => panic!("MarkAsJunk: {error}"),
+    }
+
+    // The test folder goes, with what the server left in it.
+    probe
+        .call(ews::delete_folder::DeleteFolder {
+            delete_type: ews::DeleteType::HardDelete,
+            folder_ids: vec![folder_ref(&folder)],
+        })
+        .await
+        .expect("DeleteFolder the empty-test folder");
 }

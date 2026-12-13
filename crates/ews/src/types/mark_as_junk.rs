@@ -27,7 +27,9 @@ pub struct MarkAsJunk {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "PascalCase")]
 pub struct MarkAsJunkResponseMessage {
-    pub moved_item_id: ItemId,
+    /// Where the item moved, when the server moved it. Some servers answer
+    /// without it even for a successful call.
+    pub moved_item_id: Option<ItemId>,
 }
 
 #[cfg(test)]
@@ -78,10 +80,10 @@ mod test {
         let response = MarkAsJunkResponse {
             response_messages: ResponseMessages {
                 response_messages: vec![ResponseClass::Success(MarkAsJunkResponseMessage {
-                    moved_item_id: ItemId {
+                    moved_item_id: Some(ItemId {
                         id: "AAMkAD=".to_string(),
                         change_key: Some("CQAAABYu".to_string()),
-                    },
+                    }),
                 })],
             },
         };
