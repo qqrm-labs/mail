@@ -472,10 +472,19 @@ fn upsert_folders(
                         None => role_for_name(&entry.name),
                         Some(_) => None,
                     };
+                    // Exchange lets two folders share a name; the local tree
+                    // is keyed by path, so the second one gets a number
+                    // instead of taking over the first one's row.
+                    let mut free = path.clone();
+                    let mut number = 2;
+                    while repo::folders::path_exists(conn, account_id, &free)? {
+                        free = format!("{path} ({number})");
+                        number += 1;
+                    }
                     repo::folders::upsert_discovered(
                         conn,
                         account_id,
-                        &path,
+                        &free,
                         Some("/"),
                         role,
                         true,
@@ -1038,6 +1047,32 @@ mod tests {
                 .iter()
                 .any(|folder| folder.path == "Orphan")
         );
+    }
+
+    #[test]
+    fn two_server_folders_with_one_name_get_two_local_folders() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        upsert_folders(
+            &conn,
+            1,
+            vec![entry("A1", "Projects", None), entry("A2", "Projects", None)],
+        )
+        .unwrap();
+        let first = repo::ews::folder_local_id(&conn, 1, "A1")
+            .unwrap()
+            .expect("the first folder");
+        let second = repo::ews::folder_local_id(&conn, 1, "A2")
+            .unwrap()
+            .expect("the second folder");
+        assert_ne!(first, second, "each EWS folder keeps its own row");
+        let paths: Vec<String> = repo::folders::list(&conn, Some(1))
+            .unwrap()
+            .into_iter()
+            .map(|folder| folder.path)
+            .collect();
+        assert!(paths.contains(&"Projects".to_string()), "{paths:?}");
+        assert!(paths.contains(&"Projects (2)".to_string()), "{paths:?}");
     }
 
     #[test]

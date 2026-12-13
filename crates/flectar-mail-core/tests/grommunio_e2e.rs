@@ -1030,6 +1030,101 @@ async fn empty_folder_and_junk() {
 }
 
 #[tokio::test]
+async fn sync_follows_changes() {
+    let Some(probe) = Probe::from_env() else {
+        eprintln!("EWS_URL/EWS_USER/EWS_PASS not set; skipped");
+        return;
+    };
+    let drafts = probe.folder("drafts").await;
+    // A state from before the item exists.
+    let (_, state) = probe.item_changes(&drafts, None).await;
+
+    let draft = probe.create_draft(None, &format!("EWS sync {}", stamp())).await;
+    let (batch, state) = probe.item_changes(&drafts, Some(state)).await;
+    assert!(
+        batch.upserted.iter().any(|id| id.id == draft.id),
+        "the new draft is reported: {batch:?}"
+    );
+
+    probe
+        .call(ews::update_item::UpdateItem {
+            message_disposition: MessageDisposition::SaveOnly,
+            conflict_resolution: Some(ews::update_item::ConflictResolution::AutoResolve),
+            suppress_read_receipts: Some(true),
+            item_changes: vec![ews::update_item::ItemChange {
+                item_change: ews::update_item::ItemChangeInner {
+                    item_id: BaseItemId::ItemId {
+                        id: draft.id.clone(),
+                        change_key: draft.change_key.clone(),
+                    },
+                    updates: ews::update_item::Updates {
+                        inner: vec![ews::update_item::ItemChangeDescription::SetItemField {
+                            field_uri: PathToElement::FieldURI {
+                                field_URI: "message:IsRead".to_string(),
+                            },
+                            message: Message {
+                                is_read: Some(true),
+                                ..Message::default()
+                            },
+                        }],
+                    },
+                },
+            }],
+        })
+        .await
+        .expect("UpdateItem");
+    let (batch, state) = probe.item_changes(&drafts, Some(state)).await;
+    // A server may report a read change as a read-flag change or as an
+    // update of the item.
+    assert!(
+        batch
+            .read
+            .iter()
+            .any(|(id, read)| id == &draft.id && *read)
+            || batch.upserted.iter().any(|id| id.id == draft.id),
+        "the read change is reported: {batch:?}"
+    );
+
+    probe.delete(&draft).await;
+    let (batch, _) = probe.item_changes(&drafts, Some(state)).await;
+    assert!(
+        batch.deleted.iter().any(|id| id == &draft.id),
+        "the delete is reported: {batch:?}"
+    );
+}
+
+#[tokio::test]
+async fn autodiscover_names_the_ews_endpoint() {
+    let Some(probe) = Probe::from_env() else {
+        eprintln!("EWS_URL/EWS_USER/EWS_PASS not set; skipped");
+        return;
+    };
+    let base = url::Url::parse(&probe.url).expect("the EWS URL");
+    let mut url = base.clone();
+    url.set_path("/autodiscover/autodiscover.xml");
+    let request = format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
+         <Autodiscover xmlns=\"http://schemas.microsoft.com/exchange/autodiscover/outlook/requestschema/2006\">\
+         <Request><EMailAddress>{}</EMailAddress>\
+         <AcceptableResponseSchema>http://schemas.microsoft.com/exchange/autodiscover/outlook/responseschema/2006a</AcceptableResponseSchema>\
+         </Request></Autodiscover>",
+        probe.user
+    );
+    let response = probe
+        .http
+        .post(url)
+        .basic_auth(&probe.user, Some(&probe.password))
+        .header(reqwest::header::CONTENT_TYPE, "text/xml; charset=utf-8")
+        .body(request)
+        .send()
+        .await
+        .expect("the Autodiscover endpoint answers");
+    assert!(response.status().is_success(), "{}", response.status());
+    let body = response.text().await.expect("the Autodiscover body");
+    assert!(body.contains("<EwsUrl>"), "{body}");
+}
+
+#[tokio::test]
 async fn find_item_lists_a_folder() {
     let Some(probe) = Probe::from_env() else {
         eprintln!("EWS_URL/EWS_USER/EWS_PASS not set; skipped");
