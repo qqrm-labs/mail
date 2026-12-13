@@ -132,7 +132,9 @@ mod tests {
             item_changes: vec![],
         };
         let mut writer = quick_xml::Writer::new(Vec::new());
-        update.serialize_as_element(&mut writer, "UpdateItem").unwrap();
+        update
+            .serialize_as_element(&mut writer, "UpdateItem")
+            .unwrap();
         String::from_utf8(writer.into_inner()).unwrap()
     }
 

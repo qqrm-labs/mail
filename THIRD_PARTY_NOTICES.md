@@ -64,6 +64,16 @@ TLS, compression and null removal patches, source checksum, and removal
 condition are documented in
 [`patches/jmap-client/README.md`](patches/jmap-client/README.md).
 
+## ews
+
+Better Mail talks to Exchange servers with the locally patched `ews` 0.1.2
+crate, copyright © the Thunderbird ews-rs contributors and used under the
+Mozilla Public License 2.0. The license text is in
+[`LICENSES/MPL-2.0.txt`](LICENSES/MPL-2.0.txt), and the upstream source is
+<https://github.com/thunderbird/ews-rs>. Its calendar fields, meeting answer,
+send and photo operations, and optional server fields are inventoried in
+[`patches/ews/README.md`](patches/ews/README.md).
+
 ## Blitz
 
 The locally patched `blitz-dom` and `blitz-paint` crates originate from the

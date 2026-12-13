@@ -239,6 +239,14 @@ jobs:
         run: cargo test --workspace --all-targets --locked
       - name: Test the vendored Blitz patches
         run: cargo test -p blitz-dom --lib --locked
+      # crates/ews is outside the workspace members, so the workspace-wide
+      # fmt, clippy and test steps above never select it.
+      - name: Test the vendored EWS patches
+        run: cargo test -p ews --locked
+      - name: Lint the vendored EWS patches
+        run: cargo clippy -p ews --all-targets --locked -- -D warnings
+      - name: Check the vendored EWS formatting
+        run: cargo fmt --manifest-path crates/ews/Cargo.toml -- --check
       - name: Exercise the mobile PDF renderer with bundled PDFium on the host
         run: |
           python3 scripts/stage-pdfium.py linux-x64 target/pdfium-mobile-test

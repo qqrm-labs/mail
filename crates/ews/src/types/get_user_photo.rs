@@ -53,9 +53,9 @@ pub struct GetUserPhotoResponseMessage {
 #[cfg(test)]
 mod test {
     use crate::{
-        ResponseClass, ResponseMessages,
         get_user_photo::{GetUserPhoto, GetUserPhotoResponse, UserPhotoSize},
         test_utils::{assert_deserialized_content, assert_serialized_content, minify_xml},
+        ResponseClass, ResponseMessages,
     };
 
     #[test]
