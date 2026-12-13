@@ -965,6 +965,13 @@ pub struct Message {
     /// `Tentative` or `NoResponseReceived`.
     #[xml_struct(ns_prefix = "t")]
     pub my_response_type: Option<String>,
+
+    /// For an occurrence or an exception of a recurring series, the start of
+    /// the occurrence it replaces. The series master has none.
+    ///
+    /// See <https://learn.microsoft.com/en-us/exchange/client-developer/web-service-reference/recurrenceid>
+    #[xml_struct(ns_prefix = "t")]
+    pub recurrence_id: Option<DateTime>,
 }
 
 /// An extended MAPI property of an Exchange item or folder.

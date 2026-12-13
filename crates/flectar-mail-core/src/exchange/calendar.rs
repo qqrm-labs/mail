@@ -189,6 +189,14 @@ async fn sync_calendar(
                             .and_then(|id| id.change_key.as_deref())
                             .unwrap_or_default()
                             .to_owned();
+                        // An occurrence or exception of a series keeps the
+                        // series' UID: storing it would overwrite the master
+                        // row the local expander reads. The series itself
+                        // already carries its RRULE, and the exception's
+                        // fields are merged into it later.
+                        if message.recurrence_id.is_some() {
+                            continue;
+                        }
                         let events = parse_ics(&ics);
                         let Some(master) = events
                             .iter()
@@ -197,10 +205,8 @@ async fn sync_calendar(
                         else {
                             continue;
                         };
-                        // An occurrence or exception of a series keeps the
-                        // series' UID: storing it would overwrite the master
-                        // row the local expander reads. The series itself
-                        // already carries its RRULE.
+                        // The same guard from the calendar itself, for a
+                        // server that leaves the EWS field out.
                         if master.recurrence_id_ms.is_some() {
                             continue;
                         }
@@ -414,6 +420,21 @@ mod tests {
         assert_eq!(event.location.as_deref(), Some("Room 1"));
         assert_eq!(event.organizer.as_deref(), Some("ana@example.com"));
         assert_eq!(event.uid, "ews-AAA@better-mail");
+    }
+
+    #[test]
+    fn an_exception_item_is_told_by_its_recurrence_id() {
+        let item: Message = quick_xml::de::from_str(
+            r#"<t:CalendarItem xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+                 <t:ItemId Id="AAA" ChangeKey="BBB"/>
+                 <t:Subject>Weekly sync</t:Subject>
+                 <t:Start>2026-12-15T12:00:00Z</t:Start>
+                 <t:End>2026-12-15T13:00:00Z</t:End>
+                 <t:RecurrenceId>2026-12-08T12:00:00Z</t:RecurrenceId>
+               </t:CalendarItem>"#,
+        )
+        .unwrap();
+        assert!(item.recurrence_id.is_some());
     }
 
     #[test]
