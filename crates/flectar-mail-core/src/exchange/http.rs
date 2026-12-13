@@ -114,25 +114,77 @@ impl ExchangeHttp {
             .map_err(|_| CoreError::Network("EWS request timed out".into()))?
     }
 
-    /// Posts one EWS request on an open connection: negotiate the NTLM
-    /// challenge there, then send the request with the authenticate message.
-    /// Only the request itself decides whether the sign-in worked, because
-    /// it is the request Exchange answers after accepting it.
+    /// Posts one EWS request on an open connection, answering the NTLM
+    /// challenge on that connection.
+    ///
+    /// The negotiate message goes with the request itself, not with a probe:
+    /// an EWS endpoint may answer another method with 405 before it asks for
+    /// a sign-in. The authenticated request then carries the same body, and
+    /// only its reply decides whether the sign-in worked, because it is the
+    /// request the server answers after accepting it.
     async fn post_on<S>(&self, connection: &mut Connection<S>, body: &[u8]) -> Result<Reply>
     where
         S: AsyncRead + AsyncWrite + Unpin,
     {
-        let (url, challenge) = self.negotiate(connection).await?;
-        let path = path_and_query(&url);
-        let mut headers = vec![("Content-Type", "text/xml; charset=utf-8".to_string())];
-        if let Some(challenge) = challenge {
-            headers.push((
-                "Authorization",
-                format!("NTLM {}", self.authenticate(&challenge)?),
-            ));
+        let mut url = self.url.clone();
+        let mut redirects = 0;
+        let reply = loop {
+            let path = path_and_query(&url);
+            let reply = connection
+                .request(
+                    "POST",
+                    &path,
+                    &self.host_header,
+                    &[
+                        ("Content-Type", "text/xml; charset=utf-8".to_string()),
+                        (
+                            "Authorization",
+                            format!("NTLM {}", self.negotiate_token()?),
+                        ),
+                    ],
+                    Some(body),
+                )
+                .await
+                .map_err(|error| CoreError::Network(format!("EWS request: {error}")))?;
+            if is_redirect(reply.status) {
+                url = self.redirect(&url, &reply)?;
+                redirects += 1;
+                if redirects > MAX_REDIRECTS {
+                    return Err(CoreError::Auth(
+                        "EWS sign-in redirected too many times".into(),
+                    ));
+                }
+                continue;
+            }
+            break reply;
+        };
+        if reply.status != 401 {
+            // Answered without a sign-in, or refused for another reason.
+            return Ok(reply);
         }
+        let challenge = reply
+            .headers("www-authenticate")
+            .find_map(ntlm_challenge)
+            .ok_or_else(|| {
+                CoreError::Auth(format!(
+                    "EWS sign-in at {url} did not offer NTLM (HTTP 401)"
+                ))
+            })?;
+        let path = path_and_query(&url);
         let reply = connection
-            .request("POST", &path, &self.host_header, &headers, Some(body))
+            .request(
+                "POST",
+                &path,
+                &self.host_header,
+                &[
+                    ("Content-Type", "text/xml; charset=utf-8".to_string()),
+                    (
+                        "Authorization",
+                        format!("NTLM {}", self.authenticate(challenge)?),
+                    ),
+                ],
+                Some(body),
+            )
             .await
             .map_err(|error| CoreError::Network(format!("EWS request: {error}")))?;
         if reply.status == 401 {
@@ -158,59 +210,6 @@ impl ExchangeHttp {
             .await
             .map_err(|error| CoreError::Network(format!("EWS TLS: {error}")))?;
         Ok(Connection::new(stream))
-    }
-
-    /// Sends the NTLM negotiate message and reads the server's challenge.
-    /// Returns where the sign-in continues (after same-server redirects) and
-    /// the challenge token, if the server asked for a sign-in.
-    async fn negotiate<S>(
-        &self,
-        connection: &mut Connection<S>,
-    ) -> Result<(url::Url, Option<String>)>
-    where
-        S: AsyncRead + AsyncWrite + Unpin,
-    {
-        let mut url = self.url.clone();
-        let mut redirects = 0;
-        loop {
-            let path = path_and_query(&url);
-            let reply = connection
-                .request(
-                    "GET",
-                    &path,
-                    &self.host_header,
-                    &[(
-                        "Authorization",
-                        format!("NTLM {}", self.negotiate_token()?),
-                    )],
-                    None,
-                )
-                .await
-                .map_err(|error| CoreError::Network(format!("EWS sign-in: {error}")))?;
-            if is_redirect(reply.status) {
-                url = self.redirect(&url, &reply)?;
-                redirects += 1;
-                if redirects > MAX_REDIRECTS {
-                    return Err(CoreError::Auth(
-                        "EWS sign-in redirected too many times".into(),
-                    ));
-                }
-                continue;
-            }
-            if reply.status != 401 {
-                // The endpoint answered without asking for a sign-in.
-                return Ok((url, None));
-            }
-            let challenge = reply
-                .headers("www-authenticate")
-                .find_map(ntlm_challenge)
-                .ok_or_else(|| {
-                    CoreError::Auth(format!(
-                        "EWS sign-in at {url} did not offer NTLM (HTTP 401)"
-                    ))
-                })?;
-            return Ok((url, Some(challenge.to_owned())));
-        }
     }
 
     /// The base64 NTLM negotiate message.
@@ -716,11 +715,11 @@ mod tests {
 
         let requests = seen.lock().unwrap();
         assert_eq!(requests.len(), 2);
-        // The challenge is asked for on the connection...
-        assert!(requests[0].starts_with("GET /EWS/Exchange.asmx HTTP/1.1"));
+        // The challenge is asked for with the request itself, on the
+        // connection...
+        assert!(requests[0].starts_with("POST /EWS/Exchange.asmx HTTP/1.1"));
         assert!(requests[0].contains("Authorization: NTLM "));
-        // ...and answered on it by the request itself, which carries the
-        // body exactly once.
+        // ...and answered on it, the body carried again.
         assert!(requests[1].starts_with("POST /EWS/Exchange.asmx HTTP/1.1"));
         assert!(requests[1].contains("Content-Type: text/xml; charset=utf-8"));
         assert!(requests[1].ends_with("<Envelope/>"));
