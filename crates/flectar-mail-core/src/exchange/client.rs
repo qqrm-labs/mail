@@ -42,7 +42,10 @@ impl EwsClient {
     ///
     /// A `ResponseClass::Error` or `Warning` in the response messages is an
     /// error here; callers that need every message use [`Self::call_raw`].
-    pub async fn call<Op>(&self, operation: Op) -> Result<<Op::Response as OperationResponse>::Message>
+    pub async fn call<Op>(
+        &self,
+        operation: Op,
+    ) -> Result<<Op::Response as OperationResponse>::Message>
     where
         Op: Operation,
     {
@@ -132,7 +135,10 @@ mod tests {
 
     #[test]
     fn ews_url_uses_the_standard_endpoint() {
-        assert_eq!(ews_url("owa.croc.ru"), "https://owa.croc.ru/EWS/Exchange.asmx");
+        assert_eq!(
+            ews_url("owa.croc.ru"),
+            "https://owa.croc.ru/EWS/Exchange.asmx"
+        );
         assert_eq!(
             ews_url("https://owa.croc.ru/EWS/Exchange.asmx"),
             "https://owa.croc.ru/EWS/Exchange.asmx"

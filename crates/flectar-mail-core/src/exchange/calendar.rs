@@ -9,9 +9,9 @@
 use super::client::EwsClient;
 use crate::caldav::sync::Synced;
 use crate::calendar::{escape, fmt_utc, parse_ics, push_prop};
-use crate::events::NewEventInfo;
 use crate::db::{Db, repo};
 use crate::error::Result;
+use crate::events::NewEventInfo;
 use crate::models::now_ms;
 use ews::sync_folder_hierarchy::{Change as FolderChange, SyncFolderHierarchy};
 use ews::sync_folder_items::{Change as ItemChange, SyncFolderItems};
@@ -72,14 +72,7 @@ pub(crate) async fn sync_connection(
         let connection = cfg.clone();
         let calendar_id = db
             .write(move |conn| {
-                repo::caldav::upsert_calendar(
-                    conn,
-                    &connection,
-                    &ews_id,
-                    Some(&name),
-                    None,
-                    false,
-                )
+                repo::caldav::upsert_calendar(conn, &connection, &ews_id, Some(&name), None, false)
             })
             .await?;
         calendar_ids.push(calendar_id);
@@ -123,7 +116,9 @@ async fn sync_calendar(
             let calendar = repo::caldav::list_calendars(conn, Some(account_id))?
                 .into_iter()
                 .find(|calendar| calendar.id == calendar_id)
-                .ok_or_else(|| crate::error::CoreError::NotFound(format!("calendar {calendar_id}")))?;
+                .ok_or_else(|| {
+                    crate::error::CoreError::NotFound(format!("calendar {calendar_id}"))
+                })?;
             let (_, sync_token) = repo::caldav::sync_state(conn, calendar_id)?;
             Ok((calendar.url, sync_token))
         })
@@ -179,8 +174,7 @@ async fn sync_calendar(
                         let Some(ics) = ics_of(message) else {
                             continue;
                         };
-                        let Some(href) = message.item_id.as_ref().map(|id| id.id.as_str())
-                        else {
+                        let Some(href) = message.item_id.as_ref().map(|id| id.id.as_str()) else {
                             continue;
                         };
                         let etag = message
@@ -211,7 +205,13 @@ async fn sync_calendar(
                             continue;
                         }
                         let inserted = repo::calendar::upsert_remote(
-                            &tx, account_id, calendar_id, href, &etag, &ics, master,
+                            &tx,
+                            account_id,
+                            calendar_id,
+                            href,
+                            &etag,
+                            &ics,
+                            master,
                         )?;
                         if inserted {
                             fresh.push(NewEventInfo {
@@ -318,11 +318,9 @@ fn ics_for(item: &Message) -> Option<String> {
     {
         let value = format!("mailto:{email}");
         match organizer.mailbox.name.as_deref() {
-            Some(name) if !name.trim().is_empty() => push_prop(
-                &mut ics,
-                &format!("ORGANIZER;CN={}", escape(name)),
-                &value,
-            ),
+            Some(name) if !name.trim().is_empty() => {
+                push_prop(&mut ics, &format!("ORGANIZER;CN={}", escape(name)), &value)
+            }
             _ => push_prop(&mut ics, "ORGANIZER", &value),
         }
     }
@@ -363,15 +361,9 @@ pub(crate) async fn answer(
         change_key: None,
     };
     let item = match partstat {
-        "ACCEPTED" => RealItem::AcceptItem {
-            reference_item_id,
-        },
-        "TENTATIVE" => RealItem::TentativeItem {
-            reference_item_id,
-        },
-        "DECLINED" => RealItem::DeclineItem {
-            reference_item_id,
-        },
+        "ACCEPTED" => RealItem::AcceptItem { reference_item_id },
+        "TENTATIVE" => RealItem::TentativeItem { reference_item_id },
+        "DECLINED" => RealItem::DeclineItem { reference_item_id },
         other => {
             return Err(crate::error::CoreError::Other(format!(
                 "invalid RSVP response {other:?}"

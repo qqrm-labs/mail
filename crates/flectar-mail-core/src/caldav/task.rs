@@ -369,12 +369,9 @@ async fn sign_in(
         }
         CalendarConnectionKind::Ews => {
             // The Exchange account's own mail password signs in to EWS.
-            let password = credentials::load_async(
-                credentials.clone(),
-                cfg.account_id,
-                Slot::Password,
-            )
-            .await?;
+            let password =
+                credentials::load_async(credentials.clone(), cfg.account_id, Slot::Password)
+                    .await?;
             let client = crate::exchange::client::EwsClient::connect(
                 crate::net::proxy::Owner::Account(cfg.account_id),
                 &crate::exchange::client::ews_url(&cfg.base_url),
@@ -911,23 +908,19 @@ impl Cycle<'_> {
                 // Exchange answers through the item the response refers to:
                 // the meeting request when we know it, else the stored copy.
                 let reference = match row.event.message_id {
-                    Some(message_id) => self
-                        .db
-                        .read(move |conn| repo::ews::item_for_message(conn, message_id))
-                        .await?,
+                    Some(message_id) => {
+                        self.db
+                            .read(move |conn| repo::ews::item_for_message(conn, message_id))
+                            .await?
+                    }
                     None => None,
                 }
                 .or_else(|| row.caldav_href.clone())
                 .ok_or_else(|| {
                     CoreError::Other("Exchange has no item for this invitation".into())
                 })?;
-                crate::exchange::calendar::answer(
-                    client,
-                    &reference,
-                    &answer.partstat,
-                    comment,
-                )
-                .await
+                crate::exchange::calendar::answer(client, &reference, &answer.partstat, comment)
+                    .await
             }
         }
     }

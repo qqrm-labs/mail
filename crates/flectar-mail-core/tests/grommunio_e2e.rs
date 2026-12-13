@@ -12,8 +12,8 @@
 //! covers one feature the app uses, and says so when the server does not
 //! implement an operation instead of failing on it.
 
-use ews::soap::{Envelope, Header};
 use ews::server_version::ExchangeServerVersion;
+use ews::soap::{Envelope, Header};
 use ews::{
     BaseFolderId, BaseItemId, BaseShape, FolderShape, ItemShape, Message, MessageDisposition,
     MimeContent, Operation, OperationResponse, PathToElement, RealItem, ResponseClass,
@@ -404,8 +404,10 @@ fn base64(bytes: &[u8]) -> String {
 
 /// An EWS date, read from its XML text so the `time` crate stays internal.
 fn date_time(value: &str) -> ews::DateTime {
-    quick_xml::de::from_str(&format!("<t:DateTime xmlns:t=\"{TYPES_NS}\">{value}</t:DateTime>"))
-        .unwrap()
+    quick_xml::de::from_str(&format!(
+        "<t:DateTime xmlns:t=\"{TYPES_NS}\">{value}</t:DateTime>"
+    ))
+    .unwrap()
 }
 
 /// A folder to create, update or compare.
@@ -452,7 +454,9 @@ async fn folders_mail_and_send_round_trip() {
     assert_eq!(inbox_parent, root, "the Inbox sits under the mailbox root");
 
     // A draft saved the way a send saves it, with the app's own MIME.
-    let draft = probe.create_draft(None, &format!("EWS round trip {}", stamp())).await;
+    let draft = probe
+        .create_draft(None, &format!("EWS round trip {}", stamp()))
+        .await;
     eprintln!("draft={}", draft.id);
 
     // The item's own fields come back with the MIME content.
@@ -608,7 +612,10 @@ async fn folder_crud_round_trip() {
             .expect("the rename");
         assert_eq!(renamed.name, renamed_to);
     } else {
-        eprintln!("server does not rename folders over EWS; keeping {}", current.name);
+        eprintln!(
+            "server does not rename folders over EWS; keeping {}",
+            current.name
+        );
         let (_, next) = probe.folder_changes(None).await;
         state = next;
     }
@@ -666,10 +673,7 @@ async fn folder_crud_round_trip() {
     }
     let (changes, _) = probe.folder_changes(Some(state)).await;
     for folder in [&parent, &child, &copied] {
-        assert!(
-            !changes.iter().any(|f| &f.id == folder),
-            "{folder} is gone"
-        );
+        assert!(!changes.iter().any(|f| &f.id == folder), "{folder} is gone");
     }
 }
 
@@ -975,7 +979,9 @@ async fn empty_folder_and_junk() {
     let root = probe.folder("msgfolderroot").await;
     let folder = create_folder(&probe, &root, &format!("e2e-{}-empty", stamp())).await;
     for _ in 0..2 {
-        probe.create_draft(Some(&folder), &format!("EWS empty {}", stamp())).await;
+        probe
+            .create_draft(Some(&folder), &format!("EWS empty {}", stamp()))
+            .await;
     }
     let (before, _) = probe.item_changes(&folder, None).await;
     assert_eq!(before.upserted.len(), 2);
@@ -1000,7 +1006,9 @@ async fn empty_folder_and_junk() {
     }
 
     // Junk marking on a message we can throw away.
-    let junk = probe.create_draft(None, &format!("EWS junk {}", stamp())).await;
+    let junk = probe
+        .create_draft(None, &format!("EWS junk {}", stamp()))
+        .await;
     match probe
         .call(ews::mark_as_junk::MarkAsJunk {
             is_junk: true,
@@ -1039,7 +1047,9 @@ async fn sync_follows_changes() {
     // A state from before the item exists.
     let (_, state) = probe.item_changes(&drafts, None).await;
 
-    let draft = probe.create_draft(None, &format!("EWS sync {}", stamp())).await;
+    let draft = probe
+        .create_draft(None, &format!("EWS sync {}", stamp()))
+        .await;
     let (batch, state) = probe.item_changes(&drafts, Some(state)).await;
     assert!(
         batch.upserted.iter().any(|id| id.id == draft.id),
@@ -1077,10 +1087,7 @@ async fn sync_follows_changes() {
     // A server may report a read change as a read-flag change or as an
     // update of the item.
     assert!(
-        batch
-            .read
-            .iter()
-            .any(|(id, read)| id == &draft.id && *read)
+        batch.read.iter().any(|(id, read)| id == &draft.id && *read)
             || batch.upserted.iter().any(|id| id.id == draft.id),
         "the read change is reported: {batch:?}"
     );
@@ -1131,7 +1138,9 @@ async fn find_item_lists_a_folder() {
         return;
     };
     let drafts = probe.folder("drafts").await;
-    let draft = probe.create_draft(None, &format!("EWS find {}", stamp())).await;
+    let draft = probe
+        .create_draft(None, &format!("EWS find {}", stamp()))
+        .await;
     let response = probe
         .call(ews::find_item::FindItem {
             traversal: ews::find_item::Traversal::Shallow,
@@ -1164,7 +1173,9 @@ async fn copy_item_round_trip() {
         return;
     };
     let inbox = probe.folder("inbox").await;
-    let draft = probe.create_draft(None, &format!("EWS copy {}", stamp())).await;
+    let draft = probe
+        .create_draft(None, &format!("EWS copy {}", stamp()))
+        .await;
     let response = probe
         .call(ews::copy_item::CopyItem {
             inner: ews::CopyMoveItemData {

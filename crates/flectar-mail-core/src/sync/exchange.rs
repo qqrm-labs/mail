@@ -158,8 +158,8 @@ async fn run_actions(ctx: &SyncCtx, config: &AccountConfig) -> Result<()> {
 
 /// One sync of the account: sign in, folder hierarchy, then folders' mail.
 async fn sync(ctx: &SyncCtx, config: &AccountConfig) -> Result<()> {
-    let password = credentials::load_async(ctx.credentials.clone(), config.id, Slot::Password)
-        .await?;
+    let password =
+        credentials::load_async(ctx.credentials.clone(), config.id, Slot::Password).await?;
     let client = EwsClient::connect(
         crate::net::proxy::Owner::Account(config.id),
         &ews_url(&config.incoming_host),
@@ -297,8 +297,7 @@ async fn sync_folder_hierarchy(
                     }
                 }
                 loop {
-                    let (dropped, moved) =
-                        repo::ews::drop_folders_under_missing(&tx, account_id)?;
+                    let (dropped, moved) = repo::ews::drop_folders_under_missing(&tx, account_id)?;
                     threads.extend(moved);
                     if dropped == 0 {
                         break;
@@ -345,7 +344,8 @@ async fn mailbox_root_id(client: &EwsClient) -> Result<Option<String>> {
         .await?;
     for folder in message.folders.inner {
         if let Folder::Folder {
-            folder_id: Some(id), ..
+            folder_id: Some(id),
+            ..
         } = folder
         {
             return Ok(Some(id.id));
@@ -1036,7 +1036,10 @@ mod tests {
         upsert_folders(
             &conn,
             1,
-            vec![entry("A2", "Archive", None), entry("A1", "2026", Some("A2"))],
+            vec![
+                entry("A2", "Archive", None),
+                entry("A1", "2026", Some("A2")),
+            ],
         )
         .unwrap();
 
@@ -1048,7 +1051,10 @@ mod tests {
         let moved = repo::folders::get(&conn, flat).unwrap().unwrap();
         assert_eq!(moved.path, "Archive/2026");
         assert_eq!(moved.parent_id, Some(archive.id));
-        assert_eq!(repo::ews::folder_local_id(&conn, 1, "A1").unwrap(), Some(flat));
+        assert_eq!(
+            repo::ews::folder_local_id(&conn, 1, "A1").unwrap(),
+            Some(flat)
+        );
         assert!(!repo::folders::path_exists(&conn, 1, "2026").unwrap());
     }
 
@@ -1056,8 +1062,7 @@ mod tests {
     fn a_folder_whose_parent_is_unknown_is_left_out() {
         let conn = testutil::conn();
         testutil::seed_account(&conn);
-        let left_out =
-            upsert_folders(&conn, 1, vec![entry("B1", "Orphan", Some("gone"))]).unwrap();
+        let left_out = upsert_folders(&conn, 1, vec![entry("B1", "Orphan", Some("gone"))]).unwrap();
         assert_eq!(left_out, 1);
         assert!(
             !repo::folders::list(&conn, Some(1))

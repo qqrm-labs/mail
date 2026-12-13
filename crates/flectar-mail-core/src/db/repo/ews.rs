@@ -50,12 +50,7 @@ pub fn set_folder_state(
 }
 
 /// Records which local folder an EWS folder stands for.
-pub fn set_folder(
-    conn: &Connection,
-    account_id: i64,
-    ews_id: &str,
-    folder_id: i64,
-) -> Result<()> {
+pub fn set_folder(conn: &Connection, account_id: i64, ews_id: &str, folder_id: i64) -> Result<()> {
     conn.execute(
         "INSERT INTO ews_folders (account_id, ews_id, folder_id) VALUES (?1, ?2, ?3)
          ON CONFLICT(account_id, ews_id) DO UPDATE SET folder_id = excluded.folder_id",
@@ -65,11 +60,7 @@ pub fn set_folder(
 }
 
 /// The local folder an EWS folder stands for.
-pub fn folder_local_id(
-    conn: &Connection,
-    account_id: i64,
-    ews_id: &str,
-) -> Result<Option<i64>> {
+pub fn folder_local_id(conn: &Connection, account_id: i64, ews_id: &str) -> Result<Option<i64>> {
     conn.query_row(
         "SELECT folder_id FROM ews_folders WHERE account_id = ?1 AND ews_id = ?2",
         params![account_id, ews_id],
@@ -114,10 +105,7 @@ pub fn list(conn: &Connection, account_id: i64) -> Result<Vec<(String, i64)>> {
 /// Lets go of the folders that sit under a folder the server no longer has,
 /// as [`drop_folder`] does for a listed one. Returns how many were let go of
 /// and the threads of the mail that moved.
-pub fn drop_folders_under_missing(
-    conn: &Connection,
-    account_id: i64,
-) -> Result<(usize, Vec<i64>)> {
+pub fn drop_folders_under_missing(conn: &Connection, account_id: i64) -> Result<(usize, Vec<i64>)> {
     let ews_ids: Vec<String> = conn
         .prepare(
             "SELECT child.ews_id FROM ews_folders child
@@ -371,15 +359,19 @@ mod tests {
             Some(thread)
         );
         let read: i64 = conn
-            .query_row("SELECT is_read FROM messages WHERE id = ?1", [message], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT is_read FROM messages WHERE id = ?1",
+                [message],
+                |row| row.get(0),
+            )
             .unwrap();
         assert_eq!(read, 1);
         let unread: i64 = conn
-            .query_row("SELECT unread_count FROM threads WHERE id = ?1", [thread], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT unread_count FROM threads WHERE id = ?1",
+                [thread],
+                |row| row.get(0),
+            )
             .unwrap();
         assert_eq!(unread, 0);
     }
@@ -402,9 +394,11 @@ mod tests {
         assert_eq!(gone.thread_id, Some(thread));
         assert_eq!(gone.raw_path.as_deref(), Some("C:/mail/a.eml"));
         let left: i64 = conn
-            .query_row("SELECT COUNT(*) FROM messages WHERE id = ?1", [message], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT COUNT(*) FROM messages WHERE id = ?1",
+                [message],
+                |row| row.get(0),
+            )
             .unwrap();
         assert_eq!(left, 0);
     }
@@ -456,20 +450,26 @@ mod tests {
         let moved = drop_folder(&conn, 1, "A1").unwrap();
         assert_eq!(moved, vec![thread]);
         let folder: i64 = conn
-            .query_row("SELECT folder_id FROM messages WHERE id = ?1", [message], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT folder_id FROM messages WHERE id = ?1",
+                [message],
+                |row| row.get(0),
+            )
             .unwrap();
         assert_eq!(folder, 3, "the mail moved to the folder that stays");
         let missing: i64 = conn
-            .query_row("SELECT missing_on_server FROM folders WHERE id = 2", [], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT missing_on_server FROM folders WHERE id = 2",
+                [],
+                |row| row.get(0),
+            )
             .unwrap();
         assert_eq!(missing, 1, "the dropped folder is marked, not gone yet");
         assert!(purge_missing(&conn, 1).unwrap() >= 1);
         let dropped: i64 = conn
-            .query_row("SELECT COUNT(*) FROM folders WHERE id = 2", [], |row| row.get(0))
+            .query_row("SELECT COUNT(*) FROM folders WHERE id = 2", [], |row| {
+                row.get(0)
+            })
             .unwrap();
         assert_eq!(dropped, 0, "the empty folder is gone");
     }

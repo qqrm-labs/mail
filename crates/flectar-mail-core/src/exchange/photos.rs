@@ -27,9 +27,7 @@ pub(crate) async fn user_photo(client: &EwsClient, email: &str) -> Result<Option
     }
     // Exchange wraps long values at arbitrary points, and base64 ignores
     // whitespace.
-    let compact = data
-        .split_ascii_whitespace()
-        .collect::<String>();
+    let compact = data.split_ascii_whitespace().collect::<String>();
     BASE64_STANDARD
         .decode(compact)
         .map(Some)

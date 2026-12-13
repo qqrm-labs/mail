@@ -137,10 +137,7 @@ impl ExchangeHttp {
                     &self.host_header,
                     &[
                         ("Content-Type", "text/xml; charset=utf-8".to_string()),
-                        (
-                            "Authorization",
-                            format!("NTLM {}", self.negotiate_token()?),
-                        ),
+                        ("Authorization", format!("NTLM {}", self.negotiate_token()?)),
                     ],
                     Some(body),
                 )
@@ -188,15 +185,15 @@ impl ExchangeHttp {
             .await
             .map_err(|error| CoreError::Network(format!("EWS request: {error}")))?;
         if reply.status == 401 {
-            return Err(CoreError::Auth(
-                "EWS sign-in was refused (HTTP 401)".into(),
-            ));
+            return Err(CoreError::Auth("EWS sign-in was refused (HTTP 401)".into()));
         }
         Ok(reply)
     }
 
     /// A connection to the endpoint, through the account's proxy.
-    async fn open(&self) -> Result<Connection<tokio_rustls::client::TlsStream<tokio::net::TcpStream>>> {
+    async fn open(
+        &self,
+    ) -> Result<Connection<tokio_rustls::client::TlsStream<tokio::net::TcpStream>>> {
         let connector = tls::connector(&self.certificate_pem)?;
         // HTTP proxy semantics: an HTTP proxy gets a CONNECT tunnel here,
         // as it does for the app's other HTTP clients.
@@ -268,12 +265,12 @@ impl ExchangeHttp {
     /// Where a sign-in redirect leads, if it stays on the same server: the
     /// sign-in never goes to an unrelated one.
     fn redirect(&self, url: &url::Url, reply: &Reply) -> Result<url::Url> {
-        let location = reply.header("location").ok_or_else(|| {
-            CoreError::Auth("EWS sign-in redirect without a location".into())
-        })?;
-        let next = url.join(location).map_err(|error| {
-            CoreError::Auth(format!("EWS sign-in redirect: {error}"))
-        })?;
+        let location = reply
+            .header("location")
+            .ok_or_else(|| CoreError::Auth("EWS sign-in redirect without a location".into()))?;
+        let next = url
+            .join(location)
+            .map_err(|error| CoreError::Auth(format!("EWS sign-in redirect: {error}")))?;
         let same_server = next.scheme() == url.scheme()
             && next.host_str() == url.host_str()
             && next.port_or_known_default() == url.port_or_known_default();
@@ -380,7 +377,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             head.push_str(&format!("{name}: {value}\r\n"));
         }
         if body.is_some() || method == "POST" {
-            head.push_str(&format!("Content-Length: {}\r\n", body.map_or(0, <[u8]>::len)));
+            head.push_str(&format!(
+                "Content-Length: {}\r\n",
+                body.map_or(0, <[u8]>::len)
+            ));
         }
         head.push_str("\r\n");
         self.stream.write_all(head.as_bytes()).await?;
@@ -445,7 +445,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 .last()
                 .is_some_and(|value| value.trim().eq_ignore_ascii_case("chunked"));
             if !chunked {
-                return Err(protocol("the reply uses a transfer coding this client cannot read"));
+                return Err(protocol(
+                    "the reply uses a transfer coding this client cannot read",
+                ));
             }
             return self.read_chunked().await;
         }
@@ -478,8 +480,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         loop {
             let line = self.read_line().await?;
             let size = line.split(';').next().unwrap_or("").trim();
-            let size = usize::from_str_radix(size, 16)
-                .map_err(|_| protocol("a chunk without a size"))?;
+            let size =
+                usize::from_str_radix(size, 16).map_err(|_| protocol("a chunk without a size"))?;
             if size == 0 {
                 // Trailer fields end with an empty line.
                 loop {
@@ -753,7 +755,9 @@ mod tests {
             .post_on(&mut connection(port).await, b"<Envelope/>")
             .await
             .expect_err("no NTLM offered");
-        assert!(matches!(error, CoreError::Auth(message) if message.contains("did not offer NTLM")));
+        assert!(
+            matches!(error, CoreError::Auth(message) if message.contains("did not offer NTLM"))
+        );
     }
 
     #[tokio::test]
