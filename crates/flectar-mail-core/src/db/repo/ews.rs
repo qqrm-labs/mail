@@ -112,42 +112,40 @@ pub fn list(conn: &Connection, account_id: i64) -> Result<Vec<(String, i64)>> {
 }
 
 /// Lets go of the folders that sit under a folder the server no longer has,
-/// marking them gone like their parent. Returns how many were let go of.
-pub fn drop_folders_under_missing(conn: &Connection, account_id: i64) -> Result<usize> {
-    // The sync state belongs to the EWS folder: a folder that comes back
-    // under the same local id must not resume from a state the server has
-    // forgotten.
-    conn.execute(
-        "DELETE FROM ews_sync_state
-         WHERE account_id = ?1 AND folder_id IN (
-             SELECT child.folder_id FROM ews_folders child
+/// as [`drop_folder`] does for a listed one. Returns how many were let go of
+/// and the threads of the mail that moved.
+pub fn drop_folders_under_missing(
+    conn: &Connection,
+    account_id: i64,
+) -> Result<(usize, Vec<i64>)> {
+    let ews_ids: Vec<String> = conn
+        .prepare(
+            "SELECT child.ews_id FROM ews_folders child
              JOIN folders folder ON folder.id = child.folder_id
              JOIN folders parent ON parent.id = folder.parent_id
-             WHERE child.account_id = ?1 AND parent.missing_on_server = 1)",
-        [account_id],
-    )?;
-    conn.execute(
-        "UPDATE folders SET missing_on_server = 1
-         WHERE id IN (SELECT child.folder_id FROM ews_folders child
-                      JOIN folders folder ON folder.id = child.folder_id
-                      JOIN folders parent ON parent.id = folder.parent_id
-                      WHERE child.account_id = ?1 AND parent.missing_on_server = 1)",
-        [account_id],
-    )?;
-    let dropped = conn.execute(
-        "DELETE FROM ews_folders
-         WHERE account_id = ?1 AND folder_id IN (
-             SELECT folder.id FROM folders folder
-             JOIN folders parent ON parent.id = folder.parent_id
-             WHERE parent.missing_on_server = 1)",
-        [account_id],
-    )?;
-    Ok(dropped)
+             WHERE child.account_id = ?1 AND parent.missing_on_server = 1",
+        )?
+        .query_map([account_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut threads = Vec::new();
+    for ews_id in &ews_ids {
+        threads.extend(drop_folder(conn, account_id, ews_id)?);
+    }
+    Ok((ews_ids.len(), threads))
 }
 
-/// The folder is gone from the server: its local copy is marked so, and its
-/// sync state goes with the mapping.
-pub fn drop_folder(conn: &Connection, account_id: i64, ews_id: &str) -> Result<()> {
+/// The folder is gone from the server: its local copy is marked so, its sync
+/// state goes with the mapping, and its mail moves to the account's folder
+/// for the same purpose. The folder row goes once nothing is left in it.
+/// Returns the threads of the mail that moved.
+pub fn drop_folder(conn: &Connection, account_id: i64, ews_id: &str) -> Result<Vec<i64>> {
+    let folder_id: Option<i64> = conn
+        .query_row(
+            "SELECT folder_id FROM ews_folders WHERE account_id = ?1 AND ews_id = ?2",
+            params![account_id, ews_id],
+            |row| row.get(0),
+        )
+        .optional()?;
     conn.execute(
         "DELETE FROM ews_sync_state
          WHERE account_id = ?1 AND folder_id = (
@@ -163,7 +161,26 @@ pub fn drop_folder(conn: &Connection, account_id: i64, ews_id: &str) -> Result<(
         "DELETE FROM ews_folders WHERE account_id = ?1 AND ews_id = ?2",
         params![account_id, ews_id],
     )?;
-    Ok(())
+    let Some(folder_id) = folder_id else {
+        return Ok(Vec::new());
+    };
+    // The mail moves out as it does when IMAP drops a folder; the folder
+    // marked above is no longer chosen as its own home. The row itself stays
+    // until its children are gone too, which keeps their chain to the server
+    // (see [`purge_missing`]).
+    super::messages::rehome_mail(conn, account_id, &format!("f.id = {folder_id}"))
+}
+
+/// Removes the Exchange folders the server no longer has once they are empty
+/// and have no children. Returns how many went.
+pub fn purge_missing(conn: &Connection, account_id: i64) -> Result<usize> {
+    Ok(conn.execute(
+        "DELETE FROM folders
+         WHERE account_id = ?1 AND missing_on_server = 1
+           AND NOT EXISTS (SELECT 1 FROM messages WHERE folder_id = folders.id)
+           AND NOT EXISTS (SELECT 1 FROM folders child WHERE child.parent_id = folders.id)",
+        [account_id],
+    )?)
 }
 
 /// Forgets one folder's item sync state, so the next sync lists the folder
@@ -416,7 +433,44 @@ mod tests {
         set_folder_state(&conn, 1, 2, "STATE").unwrap();
 
         drop_folder(&conn, 1, "P1").unwrap();
-        assert!(drop_folders_under_missing(&conn, 1).unwrap() >= 1);
+        assert!(drop_folders_under_missing(&conn, 1).unwrap().0 >= 1);
         assert_eq!(folder_state(&conn, 1, 2).unwrap(), None);
+    }
+
+    #[test]
+    fn a_dropped_folder_sends_its_mail_home() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        // Two archive folders: one the server drops, one that stays as the
+        // home for its mail.
+        conn.execute(
+            "INSERT INTO folders (id, account_id, path, role) VALUES (2, 1, 'Archive', 'archive'), (3, 1, 'Archive 2', 'archive')",
+            [],
+        )
+        .unwrap();
+        let (thread, message) = testutil::seed_message(&conn, "a@test.dev", "Subject", false);
+        conn.execute("UPDATE messages SET folder_id = 2 WHERE id = ?1", [message])
+            .unwrap();
+        set_folder(&conn, 1, "A1", 2).unwrap();
+
+        let moved = drop_folder(&conn, 1, "A1").unwrap();
+        assert_eq!(moved, vec![thread]);
+        let folder: i64 = conn
+            .query_row("SELECT folder_id FROM messages WHERE id = ?1", [message], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(folder, 3, "the mail moved to the folder that stays");
+        let missing: i64 = conn
+            .query_row("SELECT missing_on_server FROM folders WHERE id = 2", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(missing, 1, "the dropped folder is marked, not gone yet");
+        assert!(purge_missing(&conn, 1).unwrap() >= 1);
+        let dropped: i64 = conn
+            .query_row("SELECT COUNT(*) FROM folders WHERE id = 2", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(dropped, 0, "the empty folder is gone");
     }
 }

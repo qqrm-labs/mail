@@ -266,10 +266,12 @@ async fn sync_folder_hierarchy(
     // that never comes.
     let root_id = mailbox_root_id(client).await?;
     let state = state;
-    ctx.db
+    let threads = ctx
+        .db
         .write(move |conn| {
             let tx = conn.transaction()?;
             let mut pending = Vec::new();
+            let mut threads = Vec::new();
             let mut seen = std::collections::HashSet::new();
             for change in changes {
                 match change {
@@ -281,7 +283,7 @@ async fn sync_folder_hierarchy(
                         }
                     }
                     FolderChange::Delete { folder_id } => {
-                        repo::ews::drop_folder(&tx, account_id, &folder_id.id)?;
+                        threads.extend(repo::ews::drop_folder(&tx, account_id, &folder_id.id)?);
                     }
                 }
             }
@@ -291,10 +293,20 @@ async fn sync_folder_hierarchy(
             if full_sync {
                 for (ews_id, _) in repo::ews::list(&tx, account_id)? {
                     if !seen.contains(&ews_id) {
-                        repo::ews::drop_folder(&tx, account_id, &ews_id)?;
+                        threads.extend(repo::ews::drop_folder(&tx, account_id, &ews_id)?);
                     }
                 }
-                while repo::ews::drop_folders_under_missing(&tx, account_id)? > 0 {}
+                loop {
+                    let (dropped, moved) =
+                        repo::ews::drop_folders_under_missing(&tx, account_id)?;
+                    threads.extend(moved);
+                    if dropped == 0 {
+                        break;
+                    }
+                }
+                // Empty folders the server no longer has go, once their
+                // children have too.
+                while repo::ews::purge_missing(&tx, account_id)? > 0 {}
             }
             let left_out = upsert_folders(&tx, account_id, pending)?;
             // A folder that could not be placed is listed again only by a
@@ -305,9 +317,15 @@ async fn sync_folder_hierarchy(
                 repo::ews::set_hierarchy_state(&tx, account_id, &state)?;
             }
             tx.commit()?;
-            Ok(())
+            Ok(threads)
         })
-        .await
+        .await?;
+    if !threads.is_empty() {
+        ctx.bus.emit(CoreEvent::MailUpdated {
+            thread_ids: threads,
+        });
+    }
+    Ok(())
 }
 
 /// The EWS id of the mailbox root, the parent of the top-level folders.
