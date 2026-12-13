@@ -586,7 +586,8 @@ async fn sync_folder_items(
                 ItemChange::Update { item } => pending.push(item),
                 ItemChange::ReadFlagChange { item_id, is_read } => {
                     let item_id = item_id.id;
-                    ctx.db
+                    let thread = ctx
+                        .db
                         .write({
                             let folder_id = folder.id;
                             move |conn| {
@@ -596,10 +597,16 @@ async fn sync_folder_items(
                             }
                         })
                         .await?;
+                    if let Some(thread) = thread {
+                        ctx.bus.emit(CoreEvent::MailUpdated {
+                            thread_ids: vec![thread],
+                        });
+                    }
                 }
                 ItemChange::Delete { item_id } => {
                     let item_id = item_id.id;
-                    ctx.db
+                    let gone = ctx
+                        .db
                         .write({
                             let folder_id = folder.id;
                             move |conn| {
@@ -607,6 +614,16 @@ async fn sync_folder_items(
                             }
                         })
                         .await?;
+                    if let Some(gone) = gone {
+                        if let Some(raw_path) = gone.raw_path {
+                            let _ = tokio::fs::remove_file(raw_path).await;
+                        }
+                        if let Some(thread) = gone.thread_id {
+                            ctx.bus.emit(CoreEvent::MailUpdated {
+                                thread_ids: vec![thread],
+                            });
+                        }
+                    }
                 }
             }
         }

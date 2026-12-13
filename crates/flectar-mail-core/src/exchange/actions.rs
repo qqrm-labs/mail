@@ -7,7 +7,8 @@
 
 use super::client::EwsClient;
 use crate::db::repo;
-use crate::error::Result;
+use crate::error::{CoreError, Result};
+use crate::events::CoreEvent;
 use crate::models::{AccountConfig, now_ms, roles};
 use crate::sync::engine::SyncCtx;
 use ews::delete_item::DeleteItem;
@@ -30,6 +31,8 @@ struct ItemRef {
 const ACTIONS_PER_TURN: usize = 50;
 /// A failed action waits this long before another try.
 const RETRY_AFTER_MS: i64 = 5 * 60 * 1000;
+/// Tries before an action that keeps failing is given up on.
+const MAX_ATTEMPTS: i64 = 8;
 
 /// Runs the account's due actions over EWS.
 pub(crate) async fn run_due_actions(
@@ -72,6 +75,46 @@ pub(crate) async fn run_due_actions(
                         "Exchange action failed"
                     );
                     let message = error.to_string();
+                    // The item the action was about is gone: what it wanted
+                    // is already the case, so it is finished, not retried.
+                    if item_is_gone(&error) {
+                        let finished = match action.kind.as_str() {
+                            "delete_permanently" => {
+                                crate::sync::finish_permanent_delete(ctx, action.message_id)
+                                    .await
+                            }
+                            _ => Ok(()),
+                        };
+                        if let Err(error) = finished {
+                            tracing::warn!(account_id, action_id, %error, "finishing a gone item failed");
+                        } else {
+                            ctx.db
+                                .write(move |conn| {
+                                    repo::actions::set_state(conn, action_id, "done", None)
+                                })
+                                .await?;
+                            continue;
+                        }
+                    }
+                    if action.attempts + 1 >= MAX_ATTEMPTS {
+                        let saved = message.clone();
+                        ctx.db
+                            .write(move |conn| {
+                                repo::actions::set_state(
+                                    conn,
+                                    action_id,
+                                    "failed",
+                                    Some(&saved),
+                                )
+                            })
+                            .await?;
+                        ctx.bus.emit(CoreEvent::ActionState {
+                            action_id,
+                            state: "failed".into(),
+                            error: Some(message),
+                        });
+                        continue;
+                    }
                     ctx.db
                         .write(move |conn| {
                             repo::actions::bump_attempt(
@@ -197,6 +240,10 @@ async fn execute(
                 .await?;
             Ok(())
         }
+        // EWS has no operation that sends a read receipt the user agreed to:
+        // it goes by SMTP, as it does for the other protocols, and fails
+        // visibly when the account has no submission server.
+        "read_receipt" => crate::queue::send_read_receipt(ctx, config, action).await,
         // Local-only kinds recorded for undo history, and kinds Exchange has
         // no place for yet: nothing waits on the server forever.
         _ => Ok(()),
@@ -377,4 +424,36 @@ async fn delete_item(client: &EwsClient, item: &ItemRef) -> Result<()> {
         })
         .await?;
     Ok(())
+}
+
+/// Whether the server says the item an action names no longer exists, so
+/// the action has nothing left to do.
+fn item_is_gone(error: &CoreError) -> bool {
+    match error {
+        CoreError::Ews(message) => {
+            message.contains("ErrorItemNotFound") || message.contains("ErrorInvalidItemId")
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_gone_item_is_finished_not_retried() {
+        assert!(item_is_gone(&CoreError::Ews(
+            "DeleteItem: ErrorItemNotFound: The specified object was not found".into()
+        )));
+        assert!(item_is_gone(&CoreError::Ews(
+            "MoveItem: ErrorInvalidItemId: bad id".into()
+        )));
+        assert!(!item_is_gone(&CoreError::Ews(
+            "MoveItem: ErrorInvalidChangeKey: stale change key".into()
+        )));
+        assert!(!item_is_gone(&CoreError::Network(
+            "EWS request timed out".into()
+        )));
+    }
 }

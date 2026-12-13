@@ -885,7 +885,7 @@ async fn read_receipt_on_imap(
 }
 
 /// Send the read receipt `action` agreed to, by SMTP.
-async fn send_read_receipt(
+pub(crate) async fn send_read_receipt(
     ctx: &SyncCtx,
     config: &AccountConfig,
     action: &repo::actions::PendingAction,

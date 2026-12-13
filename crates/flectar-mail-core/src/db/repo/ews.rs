@@ -239,14 +239,24 @@ pub fn set_change_key(
     Ok(())
 }
 
-/// Applies a server read-flag change to the message an item became.
+/// Applies a server read-flag change to the message an item became, and
+/// returns its thread so the caller can refresh it.
 pub fn set_item_read(
     conn: &Connection,
     account_id: i64,
     folder_id: i64,
     item_id: &str,
     is_read: bool,
-) -> Result<()> {
+) -> Result<Option<i64>> {
+    let thread: Option<Option<i64>> = conn
+        .query_row(
+            "SELECT thread_id FROM messages
+             WHERE id = (SELECT message_id FROM ews_items
+                         WHERE account_id = ?1 AND folder_id = ?2 AND item_id = ?3)",
+            params![account_id, folder_id, item_id],
+            |row| row.get(0),
+        )
+        .optional()?;
     conn.execute(
         "UPDATE messages SET is_read = ?4
          WHERE id = (SELECT message_id FROM ews_items
@@ -254,16 +264,30 @@ pub fn set_item_read(
            AND is_read <> ?4",
         params![account_id, folder_id, item_id, is_read],
     )?;
-    Ok(())
+    let Some(thread) = thread.flatten() else {
+        return Ok(None);
+    };
+    super::threads::recompute(conn, thread)?;
+    Ok(Some(thread))
 }
 
-/// Removes the message an EWS item became, and the item.
+/// What a server-side item delete removed from the local account.
+pub struct DeletedItem {
+    /// The thread the message was in, to refresh it.
+    pub thread_id: Option<i64>,
+    /// The stored original, to remove from disk.
+    pub raw_path: Option<String>,
+}
+
+/// Removes the message an EWS item became, and the item. Returns what was
+/// removed when the message went, for the caller to clean up outside the
+/// database transaction.
 pub fn delete_item(
     conn: &Connection,
     account_id: i64,
     folder_id: i64,
     item_id: &str,
-) -> Result<()> {
+) -> Result<Option<DeletedItem>> {
     let message_id: Option<Option<i64>> = conn
         .query_row(
             "SELECT message_id FROM ews_items
@@ -277,7 +301,7 @@ pub fn delete_item(
         params![account_id, folder_id, item_id],
     )?;
     let Some(Some(message_id)) = message_id else {
-        return Ok(());
+        return Ok(None);
     };
     // A server-side move deletes the item in one folder and creates it in
     // another. The message stays when another folder's item still stands for
@@ -296,8 +320,19 @@ pub fn delete_item(
         )
         .optional()?;
     if still_mapped || local_folder.flatten() != Some(folder_id) {
-        return Ok(());
+        return Ok(None);
     }
+    let (thread_id, raw_path): (Option<i64>, Option<String>) = conn.query_row(
+        "SELECT thread_id, raw_path FROM messages WHERE id = ?1",
+        [message_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
     super::messages::delete(conn, message_id)?;
-    Ok(())
+    if let Some(thread) = thread_id {
+        super::threads::recompute(conn, thread)?;
+    }
+    Ok(Some(DeletedItem {
+        thread_id,
+        raw_path,
+    }))
 }
