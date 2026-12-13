@@ -14,8 +14,8 @@ mod tunnel;
 
 pub use bypass::Bypass;
 pub use config::{
-    AccountOverride, AppProxy, Manual, Owner, SharedClient, generation, http_proxy, mail_routes,
-    set_account, set_app, set_system_source, system_changed,
+    AccountOverride, AppProxy, Manual, Owner, SharedClient, generation, http_proxy, http_routes,
+    mail_routes, set_account, set_app, set_system_source, system_changed,
 };
 #[cfg(test)]
 pub(crate) use config::{account_in_force, app_in_force, test_turns};
@@ -323,7 +323,24 @@ pub async fn connect_for(
     host: &str,
     port: u16,
 ) -> io::Result<TcpStream> {
-    let routes = mail_routes(owner, scheme, host, port);
+    connect_routes(mail_routes(owner, scheme, host, port), host, port).await
+}
+
+/// Open a TCP connection for an HTTP request of `owner` to `host`:`port`,
+/// through the proxy its settings choose. The system's HTTP proxies count
+/// here, as they do for the app's other HTTP clients, and an HTTP proxy
+/// carries the connection in a CONNECT tunnel.
+pub async fn connect_http(
+    owner: Owner,
+    scheme: &str,
+    host: &str,
+    port: u16,
+) -> io::Result<TcpStream> {
+    connect_routes(http_routes(owner, scheme, host, port), host, port).await
+}
+
+/// Tries `routes` in order until one connects.
+async fn connect_routes(routes: Vec<Route>, host: &str, port: u16) -> io::Result<TcpStream> {
     // When every route fails, the first one's error goes back: the route the
     // settings prefer, as with the addresses of a server.
     let mut first_error = None;
@@ -337,8 +354,7 @@ pub async fn connect_for(
     }
     Err(first_error.unwrap_or_else(|| {
         ProxyError::Settings(
-            "the system's proxy settings name a kind of proxy Better Mail can't use for mail"
-                .into(),
+            "the system's proxy settings name a kind of proxy Better Mail can't use here".into(),
         )
         .into()
     }))

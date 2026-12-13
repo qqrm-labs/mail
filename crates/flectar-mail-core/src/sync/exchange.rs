@@ -18,8 +18,6 @@ use crate::error::{CoreError, Result};
 use crate::events::CoreEvent;
 use crate::exchange::client::{EwsClient, ews_url};
 use crate::models::{AccountConfig, AccountSettings, now_ms, roles};
-use base64::Engine;
-use base64::prelude::BASE64_STANDARD;
 use ews::get_folder::GetFolder;
 use ews::get_item::GetItem;
 use ews::sync_folder_hierarchy::Change as FolderChange;
@@ -152,6 +150,7 @@ async fn run_actions(ctx: &SyncCtx, config: &AccountConfig) -> Result<()> {
         &ews_url(&config.incoming_host),
         &config.username,
         &password,
+        &config.settings.connection.trusted_certificate_pem,
     )
     .await?;
     crate::exchange::actions::run_due_actions(ctx, config, &client).await
@@ -166,6 +165,7 @@ async fn sync(ctx: &SyncCtx, config: &AccountConfig) -> Result<()> {
         &ews_url(&config.incoming_host),
         &config.username,
         &password,
+        &config.settings.connection.trusted_certificate_pem,
     )
     .await?;
     // Queued actions first, so their server-side changes are what the pull
@@ -206,10 +206,11 @@ async fn sync_folder_hierarchy(
         .await?;
     // Without a state the server lists every folder again, and folders it no
     // longer has (or that hold no mail) can be let go of.
-    let full_sync = state.is_none();
+    let mut full_sync = state.is_none();
+    let mut restarted = false;
     let mut changes = Vec::new();
     loop {
-        let message = client
+        let message = match client
             .call(SyncFolderHierarchy {
                 folder_shape: FolderShape {
                     base_shape: BaseShape::Default,
@@ -232,7 +233,25 @@ async fn sync_folder_hierarchy(
                 }),
                 sync_state: state.clone(),
             })
-            .await?;
+            .await
+        {
+            Ok(message) => message,
+            // Exchange forgets sync states (they expire): start the listing
+            // over once instead of never syncing the account again.
+            Err(CoreError::Ews(error))
+                if state.is_some() && !restarted && error.contains("ErrorInvalidSyncStateData") =>
+            {
+                let account_id = config.id;
+                ctx.db
+                    .write(move |conn| repo::ews::clear_hierarchy_state(conn, account_id))
+                    .await?;
+                state = None;
+                full_sync = true;
+                restarted = true;
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         for change in message.changes.inner {
             changes.push(change);
         }
@@ -397,6 +416,18 @@ fn upsert_folders(
                     }
                 }
             };
+            // A parent we don't keep (a calendar or another non-mail
+            // container) would leave a known folder unplaced forever: it
+            // keeps where it already is instead.
+            let parent = match parent {
+                Some(parent) => Some(parent),
+                None => match repo::ews::folder_local_id(conn, account_id, &entry.ews_id)? {
+                    Some(folder) => {
+                        repo::folders::get(conn, folder)?.map(|folder| folder.parent_id)
+                    }
+                    None => None,
+                },
+            };
             let Some(parent) = parent else {
                 next.push(entry);
                 continue;
@@ -510,8 +541,9 @@ async fn sync_folder_items(
         .await?;
     let mut handled = 0;
     let mut stored = 0;
+    let mut restarted = false;
     loop {
-        let message = client
+        let message = match client
             .call(SyncFolderItems {
                 item_shape: ItemShape {
                     base_shape: BaseShape::IdOnly,
@@ -527,7 +559,25 @@ async fn sync_folder_items(
                 max_changes_returned: CHANGES_PER_REQUEST,
                 sync_scope: None,
             })
-            .await?;
+            .await
+        {
+            Ok(message) => message,
+            // The state may have expired on the server: list the folder from
+            // the start once. Already stored mail is matched by its
+            // Message-ID, so nothing is duplicated.
+            Err(CoreError::Ews(error))
+                if state.is_some() && !restarted && error.contains("ErrorInvalidSyncStateData") =>
+            {
+                let folder_id = folder.id;
+                ctx.db
+                    .write(move |conn| repo::ews::clear_folder_state(conn, account_id, folder_id))
+                    .await?;
+                state = None;
+                restarted = true;
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         let mut pending: Vec<RealItem> = Vec::new();
         for change in message.changes.inner {
             handled += 1;
@@ -568,11 +618,25 @@ async fn sync_folder_items(
                 incomplete = true;
                 break;
             }
-            let RealItem::Message(message) = item else {
-                // Calendar items and the like are not mail.
+            // Mail is a Message, but invitations come as MeetingRequest and
+            // the other meeting kinds. Calendar items, contacts, tasks and
+            // posts are not mail and stay out.
+            let is_mail = matches!(
+                &item,
+                RealItem::Item(_)
+                    | RealItem::Message(_)
+                    | RealItem::MeetingMessage(_)
+                    | RealItem::MeetingRequest(_)
+                    | RealItem::MeetingResponse(_)
+                    | RealItem::MeetingCancellation(_)
+            );
+            if !is_mail {
+                continue;
+            }
+            let Some(message) = item.inner_message() else {
                 continue;
             };
-            let Some(item_id) = message.item_id else {
+            let Some(item_id) = message.item_id.as_ref() else {
                 continue;
             };
             if fetch_message(
@@ -629,7 +693,8 @@ async fn fetch_message(
                         field_URI: "message:IsRead".to_string(),
                     },
                     PathToElement::FieldURI {
-                        field_URI: "message:IsDraft".to_string(),
+                        // IsDraft belongs to the item, not the message.
+                        field_URI: "item:IsDraft".to_string(),
                     },
                     PathToElement::FieldURI {
                         field_URI: "item:DateTimeReceived".to_string(),
@@ -649,8 +714,21 @@ async fn fetch_message(
         })
         .await?;
     let mut messages = response.into_response_messages();
-    let Some(ResponseClass::Success(message)) = messages.pop() else {
-        return Ok(false);
+    let message = match messages.pop() {
+        Some(ResponseClass::Success(message)) => message,
+        Some(ResponseClass::Error(error)) => {
+            // One item Exchange cannot hand over must not hold the whole
+            // folder back, but it is named rather than lost silently.
+            tracing::warn!(
+                account_id = config.id,
+                item_id,
+                code = ?error.response_code,
+                text = %error.message_text,
+                "Exchange could not give one item"
+            );
+            return Ok(false);
+        }
+        Some(ResponseClass::Warning(_)) | None => return Ok(false),
     };
     for item in message.items.inner {
         // Meeting requests and the other message kinds carry a message too;
@@ -659,11 +737,17 @@ async fn fetch_message(
             continue;
         };
         let Some(mime) = message.mime_content else {
+            tracing::warn!(
+                account_id = config.id,
+                item_id,
+                "Exchange sent an item without its MIME content"
+            );
             continue;
         };
-        let raw = BASE64_STANDARD
-            .decode(mime.content.trim())
-            .map_err(|error| CoreError::Ews(format!("message content: {error}")))?;
+        // The content may be wrapped, so spaces and line breaks are dropped
+        // before decoding, as the MIME reader does.
+        let raw = crate::mime::decode_base64_transfer(mime.content.as_bytes())
+            .ok_or_else(|| CoreError::Ews("message content is not base64".into()))?;
         let received_ms = message
             .date_time_received
             .map(|time| time.0.unix_timestamp() * 1000);

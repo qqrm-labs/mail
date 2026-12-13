@@ -567,7 +567,8 @@ pub fn try_claim(conn: &Connection, id: i64) -> Result<bool> {
 /// gone out, though: the app stopped before the server's reply came, and
 /// until that reply the server may have taken the message or not (RFC 5321
 /// section 4.5.3.2.6). Sending it again could deliver it twice, so it ends
-/// as one that may have gone out, as when that reply is lost.
+/// as one that may have gone out, as when that reply is lost. The same holds
+/// for an Exchange send once [`note_ews_send_attempt`] noted it.
 /// Returns how many were recovered.
 pub fn recover_inflight(conn: &Connection) -> Result<usize> {
     let now = now_ms();
@@ -576,7 +577,8 @@ pub fn recover_inflight(conn: &Connection) -> Result<usize> {
          SET state = 'failed', last_error = ?2, finished_at = ?1,
              payload = json_set(payload, '$.uncertain', json('true'))
          WHERE state = 'inflight' AND kind = 'send'
-           AND json_extract(payload, '$.smtpEndOfData') = 1",
+           AND (json_extract(payload, '$.smtpEndOfData') = 1
+                OR json_extract(payload, '$.ewsSendAttempted') = 1)",
         params![
             now,
             "the mail server may have accepted the message, but the app stopped before its reply came; check Sent before sending it again"
@@ -606,6 +608,46 @@ pub fn note_end_of_data(conn: &Connection, id: i64) -> Result<()> {
 pub fn forget_end_of_data(conn: &Connection, id: i64) -> Result<()> {
     conn.execute(
         "UPDATE pending_actions SET payload = json_remove(payload, '$.smtpEndOfData')
+         WHERE id = ?1",
+        params![id],
+    )?;
+    Ok(())
+}
+
+/// Remembers the Exchange draft a send saved, so a later try sends that item
+/// instead of saving another copy of the message.
+pub fn note_ews_draft(
+    conn: &Connection,
+    id: i64,
+    item_id: &str,
+    change_key: Option<&str>,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE pending_actions
+         SET payload = json_set(payload, '$.ewsDraftId', ?2, '$.ewsDraftChangeKey', ?3)
+         WHERE id = ?1",
+        params![id, item_id, change_key],
+    )?;
+    Ok(())
+}
+
+/// Notes that the Exchange send of the saved draft is about to run: from
+/// here the server may take the message, whatever happens to this device.
+pub fn note_ews_send_attempt(conn: &Connection, id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE pending_actions
+         SET payload = json_set(payload, '$.ewsSendAttempted', json('true'))
+         WHERE id = ?1",
+        params![id],
+    )?;
+    Ok(())
+}
+
+/// Forget [`note_ews_send_attempt`] of a try the server refused outright,
+/// so the retry is not taken for one that may have gone out.
+pub fn forget_ews_send_attempt(conn: &Connection, id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE pending_actions SET payload = json_remove(payload, '$.ewsSendAttempted')
          WHERE id = ?1",
         params![id],
     )?;
@@ -1336,31 +1378,37 @@ mod tests {
         note_end_of_data(&conn, after).unwrap();
         note_end_of_data(&conn, retried).unwrap();
         forget_end_of_data(&conn, retried).unwrap();
+        // An Exchange send stopped after its SendItem went out is as open
+        // as an SMTP one.
+        let exchange = under_way("send");
+        note_ews_send_attempt(&conn, exchange).unwrap();
         let archive = under_way("archive");
 
-        assert_eq!(recover_inflight(&conn).unwrap(), 4);
+        assert_eq!(recover_inflight(&conn).unwrap(), 5);
         // These never went out: they run again.
         for id in [before, retried, archive] {
             assert_eq!(get(&conn, id).unwrap().unwrap().state, "pending");
         }
-        // The server may have taken this one: it ends as possibly sent,
+        // The server may have taken these: they end as possibly sent,
         // never to go out again by itself.
-        let ended = get(&conn, after).unwrap().unwrap();
-        assert_eq!(ended.state, "failed");
-        assert_eq!(ended.payload["uncertain"], true);
-        let error: String = conn
-            .query_row(
-                "SELECT last_error FROM pending_actions WHERE id = ?1",
-                [after],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert!(error.contains("check Sent"), "{error}");
-        assert!(
-            due(&conn, 1, i64::MAX - 1, 10)
-                .unwrap()
-                .iter()
-                .all(|action| action.id != after)
-        );
+        for id in [after, exchange] {
+            let ended = get(&conn, id).unwrap().unwrap();
+            assert_eq!(ended.state, "failed");
+            assert_eq!(ended.payload["uncertain"], true);
+            let error: String = conn
+                .query_row(
+                    "SELECT last_error FROM pending_actions WHERE id = ?1",
+                    [id],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(error.contains("check Sent"), "{error}");
+            assert!(
+                due(&conn, 1, i64::MAX - 1, 10)
+                    .unwrap()
+                    .iter()
+                    .all(|action| action.id != id)
+            );
+        }
     }
 }

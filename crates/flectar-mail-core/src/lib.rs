@@ -2807,6 +2807,7 @@ impl Core {
             &url,
             &args.username,
             &args.password,
+            &args.connection.trusted_certificate_pem,
         )
         .await
         .map_err(|error| match error {

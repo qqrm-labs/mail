@@ -380,6 +380,9 @@ async fn sign_in(
                 &crate::exchange::client::ews_url(&cfg.base_url),
                 &cfg.username,
                 &password,
+                // The connection settings of the account are not part of
+                // this calendar row; the system's trust applies.
+                "",
             )
             .await?;
             Ok(Session::Ews { client })

@@ -215,6 +215,13 @@ impl Config {
         }
     }
 
+    fn http_routes(&self, owner: Owner, scheme: &str, host: &str, port: u16) -> Vec<Route> {
+        match self.choice(owner, host) {
+            Choice::Route(route) => vec![route],
+            Choice::System => system::http_routes(system_source().as_deref(), scheme, host, port),
+        }
+    }
+
     fn http_proxy(&self, owner: Owner, url: &url::Url) -> Option<url::Url> {
         let host = url.host_str()?;
         match self.choice(owner, host) {
@@ -230,6 +237,13 @@ impl Config {
 /// as in `imap`, `imaps`, `pop3s`, `smtp` or `sieve`.
 pub fn mail_routes(owner: Owner, scheme: &str, host: &str, port: u16) -> Vec<Route> {
     current().mail_routes(owner, scheme, host, port)
+}
+
+/// The routes to try for an HTTP request of `owner` to `host`:`port`, where
+/// the system's HTTP proxies count as they do for the app's other HTTP
+/// clients.
+pub fn http_routes(owner: Owner, scheme: &str, host: &str, port: u16) -> Vec<Route> {
+    current().http_routes(owner, scheme, host, port)
 }
 
 /// The proxy for an HTTP request of `owner` to `url`, as the URL reqwest

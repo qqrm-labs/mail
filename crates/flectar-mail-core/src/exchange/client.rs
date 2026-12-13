@@ -27,9 +27,9 @@ impl EwsClient {
         url: &str,
         username: &str,
         password: &str,
+        certificate_pem: &str,
     ) -> Result<Self> {
-        let http = ExchangeHttp::new(owner, url, username, password)?;
-        http.check().await?;
+        let http = ExchangeHttp::new(owner, url, username, password, certificate_pem)?;
         Ok(Self { http })
     }
 

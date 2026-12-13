@@ -13,8 +13,6 @@ use crate::events::NewEventInfo;
 use crate::db::{Db, repo};
 use crate::error::Result;
 use crate::models::now_ms;
-use base64::Engine;
-use base64::prelude::BASE64_STANDARD;
 use ews::sync_folder_hierarchy::{Change as FolderChange, SyncFolderHierarchy};
 use ews::sync_folder_items::{Change as ItemChange, SyncFolderItems};
 use ews::{BaseFolderId, BaseShape, Folder, FolderShape, ItemShape, Message, RealItem};
@@ -32,34 +30,45 @@ pub(crate) async fn sync_connection(
     cfg: &repo::caldav::ConnectionConfig,
 ) -> Result<Synced> {
     let account_id = cfg.account_id;
-    let hierarchy = client
-        .call(SyncFolderHierarchy {
-            folder_shape: FolderShape {
-                base_shape: BaseShape::Default,
-                additional_properties: None,
-            },
-            sync_folder_id: Some(BaseFolderId::DistinguishedFolderId {
-                id: "msgfolderroot".to_string(),
-                change_key: None,
-                mailbox: None,
-            }),
-            sync_state: None,
-        })
-        .await?;
+    // The hierarchy comes in pages: read them all before any calendar is
+    // judged missing.
     let mut folders = Vec::new();
-    for change in hierarchy.changes.inner {
-        if let FolderChange::Create { folder } | FolderChange::Update { folder } = change
-            && let Folder::CalendarFolder {
-                folder_id: Some(id),
-                display_name,
-                ..
-            } = folder
-        {
-            folders.push((id.id, display_name.unwrap_or_else(|| "Calendar".into())));
+    let mut state = None;
+    loop {
+        let hierarchy = client
+            .call(SyncFolderHierarchy {
+                folder_shape: FolderShape {
+                    base_shape: BaseShape::Default,
+                    additional_properties: None,
+                },
+                sync_folder_id: Some(BaseFolderId::DistinguishedFolderId {
+                    id: "msgfolderroot".to_string(),
+                    change_key: None,
+                    mailbox: None,
+                }),
+                sync_state: state.clone(),
+            })
+            .await?;
+        for change in hierarchy.changes.inner {
+            if let FolderChange::Create { folder } | FolderChange::Update { folder } = change
+                && let Folder::CalendarFolder {
+                    folder_id: Some(id),
+                    display_name,
+                    ..
+                } = folder
+            {
+                folders.push((id.id, display_name.unwrap_or_else(|| "Calendar".into())));
+            }
+        }
+        state = Some(hierarchy.sync_state);
+        if hierarchy.includes_last_folder_in_range {
+            break;
         }
     }
     let mut calendar_ids = Vec::new();
+    let mut listed = std::collections::HashSet::new();
     for (ews_id, name) in folders {
+        listed.insert(ews_id.clone());
         let connection = cfg.clone();
         let calendar_id = db
             .write(move |conn| {
@@ -75,6 +84,11 @@ pub(crate) async fn sync_connection(
             .await?;
         calendar_ids.push(calendar_id);
     }
+    // A calendar the server no longer lists is let go of, with its events,
+    // instead of being synced against a dead folder every cycle.
+    let connection_id = cfg.id;
+    db.write(move |conn| repo::caldav::retain_calendars(conn, connection_id, &listed))
+        .await?;
     let mut synced = Synced {
         changed: false,
         new_events: Vec::new(),
@@ -231,8 +245,13 @@ async fn sync_calendar(
 /// exceptions there), else what its flat fields describe.
 fn ics_of(message: &Message) -> Option<String> {
     if let Some(mime) = &message.mime_content
-        && let Ok(raw) = BASE64_STANDARD.decode(mime.content.trim())
+        && let Some(raw) = crate::mime::decode_base64_transfer(mime.content.as_bytes())
     {
+        // A calendar item's MIME content is the iCalendar stream itself; a
+        // mail item's is an RFC 822 message that carries it as a part.
+        if crate::mime::decoded_looks_like_calendar(&raw) {
+            return Some(String::from_utf8_lossy(&raw).into_owned());
+        }
         let parsed = crate::sync::ingest::parse_or_text(&raw);
         if let Some(ics) = crate::sync::ingest::calendar_parts(&parsed)
             .into_iter()
@@ -240,16 +259,16 @@ fn ics_of(message: &Message) -> Option<String> {
         {
             return Some(ics);
         }
+        tracing::warn!("Exchange calendar item MIME content held no calendar part");
     }
     ics_for(message)
 }
 
 /// One Exchange calendar item as an iCalendar event, as much as EWS tells.
 fn ics_for(item: &Message) -> Option<String> {
-    let start = item.start.as_ref()?.0;
-    let end = item.end.as_ref().map(|end| end.0);
-    let start_ms = start.unix_timestamp() * 1000;
-    let end_ms = end.map(|end| end.unix_timestamp() * 1000);
+    let start = item.start.clone()?;
+    let end = item.end.clone();
+    let start_ms = start.0.unix_timestamp() * 1000;
     let all_day = item.is_all_day_event.unwrap_or(false);
     let uid = item
         .uid
@@ -270,18 +289,16 @@ fn ics_for(item: &Message) -> Option<String> {
     push_prop(&mut ics, "UID", &uid);
     push_prop(&mut ics, "DTSTAMP", &fmt_utc(now_ms()));
     if all_day {
-        push_prop(
-            &mut ics,
-            "DTSTART;VALUE=DATE",
-            &date_of(start_ms),
-        );
-        if let Some(end_ms) = end_ms {
-            push_prop(&mut ics, "DTEND;VALUE=DATE", &date_of(end_ms));
+        // An all-day event is a civil date: take the date the server's own
+        // offset names, not its UTC instant, which can be the day before.
+        push_prop(&mut ics, "DTSTART;VALUE=DATE", &date_of(start));
+        if let Some(end) = end {
+            push_prop(&mut ics, "DTEND;VALUE=DATE", &date_of(end));
         }
     } else {
         push_prop(&mut ics, "DTSTART", &fmt_utc(start_ms));
-        if let Some(end_ms) = end_ms {
-            push_prop(&mut ics, "DTEND", &fmt_utc(end_ms));
+        if let Some(end) = end {
+            push_prop(&mut ics, "DTEND", &fmt_utc(end.0.unix_timestamp() * 1000));
         }
     }
     if let Some(subject) = &item.subject {
@@ -320,11 +337,10 @@ fn ics_for(item: &Message) -> Option<String> {
     Some(ics)
 }
 
-/// The UTC date of a time, as an all-day event writes it.
-fn date_of(ms: i64) -> String {
-    chrono::DateTime::from_timestamp_millis(ms)
-        .map(|time| time.format("%Y%m%d").to_string())
-        .unwrap_or_default()
+/// The civil date of a time, as an all-day event writes it.
+fn date_of(time: ews::DateTime) -> String {
+    let (year, month, day) = time.0.date().to_calendar_date();
+    format!("{year:04}{:02}{day:02}", u8::from(month))
 }
 
 /// Answers a meeting request on the Exchange server: accepts, tentatively
@@ -369,6 +385,8 @@ pub(crate) async fn answer(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine;
+    use base64::prelude::BASE64_STANDARD;
 
     #[test]
     fn a_calendar_item_becomes_an_ics_event() {
@@ -422,5 +440,24 @@ mod tests {
         let ics = ics_of(&message).unwrap();
         assert!(ics.contains("RRULE:FREQ=WEEKLY"));
         assert!(ics.contains("UID:series@example.com"));
+    }
+
+    #[test]
+    fn a_bare_calendar_mime_content_keeps_its_rrule() {
+        // A calendar item's MIME content is the iCalendar stream itself, not
+        // an RFC 822 message that carries it.
+        let calendar = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n\
+                        UID:series@example.com\r\nDTSTART:20261208T120000Z\r\n\
+                        RRULE:FREQ=WEEKLY;COUNT=4\r\nSUMMARY:Weekly sync\r\n\
+                        END:VEVENT\r\nEND:VCALENDAR\r\n";
+        let message = Message {
+            mime_content: Some(ews::MimeContent {
+                character_set: None,
+                content: BASE64_STANDARD.encode(calendar),
+            }),
+            ..Message::default()
+        };
+        let ics = ics_of(&message).unwrap();
+        assert!(ics.contains("RRULE:FREQ=WEEKLY"));
     }
 }

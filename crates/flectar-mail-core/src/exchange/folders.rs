@@ -20,6 +20,7 @@ pub(crate) async fn connect(
         &ews_url(&config.incoming_host),
         &config.username,
         &password,
+        &config.settings.connection.trusted_certificate_pem,
     )
     .await
 }

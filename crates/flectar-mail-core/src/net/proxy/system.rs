@@ -210,6 +210,40 @@ fn proxy_url(value: &str) -> Option<Url> {
     }
 }
 
+/// The routes to try for an HTTP request when the app follows the system's
+/// settings: the system's HTTP proxy carries the request in a CONNECT tunnel,
+/// as the app's other HTTP clients use it.
+pub(super) fn http_routes(
+    source: Option<&dyn SystemProxies>,
+    scheme: &str,
+    host: &str,
+    port: u16,
+) -> Vec<Route> {
+    let Some(url) = target_url(scheme, host, port) else {
+        return vec![Route::Direct];
+    };
+    let mut routes = Vec::new();
+    for proxy in chosen(Environment::read(), source).lookup(&url) {
+        let route = match proxy.scheme() {
+            "direct" => Some(Route::Direct),
+            "http" => server(&proxy, ProxyKind::Http).map(Route::Proxy),
+            "socks" | "socks5" | "socks5h" => server(&proxy, ProxyKind::Socks5).map(Route::Proxy),
+            "socks4" | "socks4a" => server(&proxy, ProxyKind::Socks4a).map(Route::Proxy),
+            // A TLS proxy is not something the tunnel speaks.
+            _ => None,
+        };
+        if let Some(route) = route
+            && !routes.contains(&route)
+        {
+            routes.push(route);
+        }
+    }
+    if routes.is_empty() {
+        return vec![Route::Direct];
+    }
+    routes
+}
+
 /// The routes to try for a mail protocol connection when the app follows
 /// the system's settings.
 pub(super) fn mail_routes(

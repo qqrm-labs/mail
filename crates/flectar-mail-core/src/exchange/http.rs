@@ -38,19 +38,36 @@ pub struct ExchangeHttp {
     host_header: String,
     credentials: Credentials,
     workstation: String,
+    /// Certificates the user imported for the account, as PEM.
+    certificate_pem: String,
 }
 
 impl ExchangeHttp {
     /// The client of `url`, signing in as `username` (`DOMAIN\user`,
-    /// `user@domain`, or a bare user name). `owner` picks the proxy.
+    /// `user@domain`, or a bare user name). `owner` picks the proxy, and
+    /// `certificate_pem` the certificates imported for the account.
     pub fn new(
         owner: proxy::Owner,
         url: &str,
         username: &str,
         password: &str,
+        certificate_pem: &str,
     ) -> Result<Self> {
         let url = url::Url::parse(url.trim())
             .map_err(|error| CoreError::Network(format!("EWS endpoint: {error}")))?;
+        // The sign-in travels in a header, so a cleartext endpoint would
+        // expose it to the network.
+        if url.scheme() != "https" {
+            return Err(CoreError::Network(format!(
+                "EWS needs an https endpoint, not {}",
+                url.scheme()
+            )));
+        }
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(CoreError::Network(
+                "EWS endpoint must not carry a user name or password".into(),
+            ));
+        }
         let host = url
             .host_str()
             .ok_or_else(|| CoreError::Network("EWS endpoint has no host".into()))?
@@ -77,24 +94,13 @@ impl ExchangeHttp {
                 .ok()
                 .and_then(|name| name.into_string().ok())
                 .unwrap_or_default(),
+            certificate_pem: certificate_pem.to_owned(),
         })
     }
 
     /// The endpoint this client talks to.
     pub fn url(&self) -> &str {
         self.url.as_str()
-    }
-
-    /// Signs in once and drops the connection: the check that an account's
-    /// sign-in works before its first operation.
-    pub async fn check(&self) -> Result<()> {
-        let request = async {
-            let mut connection = self.open().await?;
-            self.sign_in(&mut connection).await
-        };
-        tokio::time::timeout(REQUEST_TIMEOUT, request)
-            .await
-            .map_err(|_| CoreError::Network("EWS sign-in timed out".into()))?
     }
 
     /// Posts one EWS request, signing in on its connection first.
@@ -108,22 +114,30 @@ impl ExchangeHttp {
             .map_err(|_| CoreError::Network("EWS request timed out".into()))?
     }
 
-    /// Posts one EWS request on an open connection, signing in there first.
+    /// Posts one EWS request on an open connection: negotiate the NTLM
+    /// challenge there, then send the request with the authenticate message.
+    /// Only the request itself decides whether the sign-in worked, because
+    /// it is the request Exchange answers after accepting it.
     async fn post_on<S>(&self, connection: &mut Connection<S>, body: &[u8]) -> Result<Reply>
     where
         S: AsyncRead + AsyncWrite + Unpin,
     {
-        self.sign_in(connection).await?;
-        let mut reply = self.send(connection, body).await?;
-        // The connection may have been dropped between requests, and a
-        // fresh one is challenged again: answer and repeat once.
-        if reply.status == 401 {
-            self.sign_in(connection).await?;
-            reply = self.send(connection, body).await?;
+        let (url, challenge) = self.negotiate(connection).await?;
+        let path = path_and_query(&url);
+        let mut headers = vec![("Content-Type", "text/xml; charset=utf-8".to_string())];
+        if let Some(challenge) = challenge {
+            headers.push((
+                "Authorization",
+                format!("NTLM {}", self.authenticate(&challenge)?),
+            ));
         }
+        let reply = connection
+            .request("POST", &path, &self.host_header, &headers, Some(body))
+            .await
+            .map_err(|error| CoreError::Network(format!("EWS request: {error}")))?;
         if reply.status == 401 {
             return Err(CoreError::Auth(
-                "EWS: the server asked to sign in again".into(),
+                "EWS sign-in was refused (HTTP 401)".into(),
             ));
         }
         Ok(reply)
@@ -131,31 +145,44 @@ impl ExchangeHttp {
 
     /// A connection to the endpoint, through the account's proxy.
     async fn open(&self) -> Result<Connection<tokio_rustls::client::TlsStream<tokio::net::TcpStream>>> {
-        let connector = tls::connector("")?;
-        let tcp = proxy::connect_for(self.owner, "https", &self.host, self.port)
+        let connector = tls::connector(&self.certificate_pem)?;
+        // HTTP proxy semantics: an HTTP proxy gets a CONNECT tunnel here,
+        // as it does for the app's other HTTP clients.
+        let tcp = proxy::connect_http(self.owner, "https", &self.host, self.port)
             .await
             .map_err(|error| CoreError::Network(format!("EWS connection: {error}")))?;
-        let stream = tls::handshake(&connector, tcp, &self.host)
+        // rustls wants the bare name or address, not the Host header's
+        // bracketed IPv6 form.
+        let tls_host = self.host.trim_start_matches('[').trim_end_matches(']');
+        let stream = tls::handshake(&connector, tcp, tls_host)
             .await
             .map_err(|error| CoreError::Network(format!("EWS TLS: {error}")))?;
         Ok(Connection::new(stream))
     }
 
-    /// The NTLM negotiate/challenge/authenticate exchange on `connection`.
-    async fn sign_in<S>(&self, connection: &mut Connection<S>) -> Result<()>
+    /// Sends the NTLM negotiate message and reads the server's challenge.
+    /// Returns where the sign-in continues (after same-server redirects) and
+    /// the challenge token, if the server asked for a sign-in.
+    async fn negotiate<S>(
+        &self,
+        connection: &mut Connection<S>,
+    ) -> Result<(url::Url, Option<String>)>
     where
         S: AsyncRead + AsyncWrite + Unpin,
     {
         let mut url = self.url.clone();
         let mut redirects = 0;
-        let challenge = loop {
+        loop {
             let path = path_and_query(&url);
             let reply = connection
                 .request(
                     "GET",
                     &path,
                     &self.host_header,
-                    &[("Authorization", format!("NTLM {}", self.negotiate()?))],
+                    &[(
+                        "Authorization",
+                        format!("NTLM {}", self.negotiate_token()?),
+                    )],
                     None,
                 )
                 .await
@@ -170,63 +197,24 @@ impl ExchangeHttp {
                 }
                 continue;
             }
-            break reply;
-        };
-        let challenge = challenge
-            .headers("www-authenticate")
-            .find_map(ntlm_challenge)
-            .ok_or_else(|| {
-                CoreError::Auth(format!(
-                    "EWS sign-in at {} did not offer NTLM (HTTP {})",
-                    self.url, challenge.status
-                ))
-            })?;
-        let authenticate = self.authenticate(challenge)?;
-        let path = path_and_query(&url);
-        let reply = connection
-            .request(
-                "GET",
-                &path,
-                &self.host_header,
-                &[("Authorization", format!("NTLM {authenticate}"))],
-                None,
-            )
-            .await
-            .map_err(|error| CoreError::Network(format!("EWS sign-in: {error}")))?;
-        if reply.status == 401 {
-            return Err(CoreError::Auth(
-                "EWS sign-in was refused (HTTP 401)".into(),
-            ));
+            if reply.status != 401 {
+                // The endpoint answered without asking for a sign-in.
+                return Ok((url, None));
+            }
+            let challenge = reply
+                .headers("www-authenticate")
+                .find_map(ntlm_challenge)
+                .ok_or_else(|| {
+                    CoreError::Auth(format!(
+                        "EWS sign-in at {url} did not offer NTLM (HTTP 401)"
+                    ))
+                })?;
+            return Ok((url, Some(challenge.to_owned())));
         }
-        if !reply.is_success() && !is_redirect(reply.status) {
-            return Err(CoreError::Auth(format!(
-                "EWS sign-in was refused (HTTP {})",
-                reply.status
-            )));
-        }
-        Ok(())
-    }
-
-    /// Posts one SOAP body on an authenticated connection.
-    async fn send<S>(&self, connection: &mut Connection<S>, body: &[u8]) -> Result<Reply>
-    where
-        S: AsyncRead + AsyncWrite + Unpin,
-    {
-        let path = path_and_query(&self.url);
-        connection
-            .request(
-                "POST",
-                &path,
-                &self.host_header,
-                &[("Content-Type", "text/xml; charset=utf-8".to_string())],
-                Some(body),
-            )
-            .await
-            .map_err(|error| CoreError::Network(format!("EWS request: {error}")))
     }
 
     /// The base64 NTLM negotiate message.
-    fn negotiate(&self) -> Result<String> {
+    fn negotiate_token(&self) -> Result<String> {
         let message = Message::Negotiate(NegotiateMessage {
             flags: Flags::NEGOTIATE_UNICODE
                 | Flags::REQUEST_TARGET
@@ -308,11 +296,6 @@ pub struct Reply {
 }
 
 impl Reply {
-    /// Whether the status is 2xx.
-    pub fn is_success(&self) -> bool {
-        (200..300).contains(&self.status)
-    }
-
     /// The first header named `name`, case-insensitively.
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
@@ -414,7 +397,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         loop {
             let head = self.read_head().await?;
             let (status, headers) = parse_head(&head)?;
-            if status == 100 {
+            // Every 1xx is interim: the final reply follows it.
+            if (100..200).contains(&status) {
                 continue;
             }
             let body = self.read_body(status, &headers).await?;
@@ -450,27 +434,41 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         if status == 204 || status == 304 {
             return Ok(Vec::new());
         }
-        let chunked = headers.iter().any(|(name, value)| {
-            name.eq_ignore_ascii_case("transfer-encoding")
-                && value.to_ascii_lowercase().contains("chunked")
-        });
-        if chunked {
+        // The last transfer coding decides the framing (RFC 9112 section 6.3);
+        // only chunked is something this client can read.
+        let transfer_encoding: Vec<&str> = headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("transfer-encoding"))
+            .map(|(_, value)| value.as_str())
+            .collect();
+        if !transfer_encoding.is_empty() {
+            let chunked = transfer_encoding
+                .last()
+                .is_some_and(|value| value.trim().eq_ignore_ascii_case("chunked"));
+            if !chunked {
+                return Err(protocol("the reply uses a transfer coding this client cannot read"));
+            }
             return self.read_chunked().await;
         }
-        if let Some(length) = headers
+        let lengths: Vec<&str> = headers
             .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-            .and_then(|(_, value)| value.trim().parse::<usize>().ok())
-        {
+            .filter(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+            .map(|(_, value)| value.as_str())
+            .collect();
+        if let Some(first) = lengths.first() {
+            // Conflicting lengths are a smuggling risk, not a detail
+            // (RFC 9112 section 6.3).
+            if lengths.iter().any(|length| length.trim() != first.trim()) {
+                return Err(protocol("the reply gives conflicting lengths"));
+            }
+            let length = first
+                .trim()
+                .parse::<usize>()
+                .map_err(|_| protocol("the reply gives an invalid length"))?;
             if length > MAX_RESPONSE_BYTES {
                 return Err(protocol("the reply is too large"));
             }
             return self.read_exact(length).await;
-        }
-        // A challenge carries nothing useful, and reading to the end of a
-        // kept-alive connection would wait forever.
-        if status == 401 || status == 407 {
-            return Ok(Vec::new());
         }
         self.read_to_end().await
     }
@@ -491,7 +489,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                     }
                 }
             }
-            if body.len() + size > MAX_RESPONSE_BYTES {
+            // The size comes from the server: add it without overflowing.
+            if size > MAX_RESPONSE_BYTES.saturating_sub(body.len()) {
                 return Err(protocol("the reply is too large"));
             }
             body.extend_from_slice(&self.read_exact(size).await?);
@@ -676,93 +675,145 @@ mod tests {
         )
     }
 
-    /// The client of a local plain-HTTP server, which stands in for Exchange
-    /// so the connection logic is exercised without TLS.
+    /// The client of a local server, which stands in for Exchange so the
+    /// connection logic is exercised without TLS. The endpoint is https
+    /// because a real one must be; the test connection is a plain socket.
     fn client(port: u16) -> ExchangeHttp {
         ExchangeHttp::new(
             proxy::Owner::App,
-            &format!("http://127.0.0.1:{port}/EWS/Exchange.asmx"),
+            &format!("https://127.0.0.1:{port}/EWS/Exchange.asmx"),
             "DOMAIN\\user",
             "secret",
+            "",
         )
         .unwrap()
     }
 
+    /// Opens the test connection the client's requests run on.
+    async fn connection(port: u16) -> Connection<TcpStream> {
+        Connection::new(TcpStream::connect(("127.0.0.1", port)).await.unwrap())
+    }
+
+    /// The NTLM authorization line of one request.
+    fn sent(request: &str) -> String {
+        request
+            .lines()
+            .find(|line| line.starts_with("Authorization: NTLM "))
+            .unwrap()
+            .to_owned()
+    }
+
     #[tokio::test]
     async fn the_sign_in_runs_on_the_connection_that_carries_the_request() {
-        let (port, seen) = serve(vec![
-            unauthorized(),
-            ok("signed in"),
-            ok("<Envelope>mail</Envelope>"),
-        ])
-        .await;
+        let (port, seen) = serve(vec![unauthorized(), ok("<Envelope>mail</Envelope>")]).await;
         let client = client(port);
-        let stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-        let mut connection = Connection::new(stream);
         let reply = client
-            .post_on(&mut connection, b"<Envelope/>")
+            .post_on(&mut connection(port).await, b"<Envelope/>")
             .await
             .unwrap();
         assert_eq!(reply.status, 200);
         assert_eq!(reply.body, b"<Envelope>mail</Envelope>");
 
         let requests = seen.lock().unwrap();
-        assert_eq!(requests.len(), 3);
+        assert_eq!(requests.len(), 2);
+        // The challenge is asked for on the connection...
         assert!(requests[0].starts_with("GET /EWS/Exchange.asmx HTTP/1.1"));
         assert!(requests[0].contains("Authorization: NTLM "));
-        assert!(requests[1].contains("Authorization: NTLM "));
+        // ...and answered on it by the request itself, which carries the
+        // body exactly once.
+        assert!(requests[1].starts_with("POST /EWS/Exchange.asmx HTTP/1.1"));
+        assert!(requests[1].contains("Content-Type: text/xml; charset=utf-8"));
+        assert!(requests[1].ends_with("<Envelope/>"));
         // The authenticate message differs from the negotiate one.
-        let sent = |request: &str| {
-            request
-                .lines()
-                .find(|line| line.starts_with("Authorization: NTLM "))
-                .unwrap()
-                .to_owned()
-        };
         assert_ne!(sent(&requests[0]), sent(&requests[1]));
-        assert!(requests[2].starts_with("POST /EWS/Exchange.asmx HTTP/1.1"));
-        assert!(requests[2].contains("Content-Type: text/xml; charset=utf-8"));
-        assert!(requests[2].ends_with("<Envelope/>"));
     }
 
     #[tokio::test]
-    async fn a_challenged_request_signs_in_again_and_repeats_once() {
-        let (port, seen) = serve(vec![
+    async fn a_refused_sign_in_is_an_auth_error() {
+        let (port, _) = serve(vec![
             unauthorized(),
-            ok("signed in"),
-            unauthorized(),
-            unauthorized(),
-            ok("signed in again"),
-            ok("mail"),
+            "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n".into(),
         ])
         .await;
         let client = client(port);
-        let stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-        let mut connection = Connection::new(stream);
-        let reply = client
-            .post_on(&mut connection, b"<Envelope/>")
+        let error = client
+            .post_on(&mut connection(port).await, b"<Envelope/>")
             .await
-            .unwrap();
-        assert_eq!(reply.body, b"mail");
-        assert_eq!(seen.lock().unwrap().len(), 6);
+            .expect_err("the sign-in was refused");
+        assert!(matches!(error, CoreError::Auth(_)));
+    }
+
+    #[tokio::test]
+    async fn a_server_that_offers_no_ntlm_is_an_auth_error() {
+        let (port, _) = serve(vec![
+            "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"exchange\"\r\nContent-Length: 0\r\n\r\n".into(),
+        ])
+        .await;
+        let client = client(port);
+        let error = client
+            .post_on(&mut connection(port).await, b"<Envelope/>")
+            .await
+            .expect_err("no NTLM offered");
+        assert!(matches!(error, CoreError::Auth(message) if message.contains("did not offer NTLM")));
     }
 
     #[tokio::test]
     async fn a_chunked_reply_is_read_whole() {
         let (port, _) = serve(vec![
             unauthorized(),
-            ok("signed in"),
-            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n".into(),
+            // An interim reply comes before the final one, on the same
+            // request.
+            "HTTP/1.1 103 Early Hints\r\nLink: </style.css>; rel=preload\r\n\r\n\
+             HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n"
+                .into(),
         ])
         .await;
         let client = client(port);
-        let stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-        let mut connection = Connection::new(stream);
         let reply = client
-            .post_on(&mut connection, b"<Envelope/>")
+            .post_on(&mut connection(port).await, b"<Envelope/>")
             .await
             .unwrap();
         assert_eq!(reply.body, b"hello world");
+    }
+
+    #[tokio::test]
+    async fn a_reply_with_a_broken_length_is_an_error() {
+        let (port, _) = serve(vec![
+            unauthorized(),
+            "HTTP/1.1 200 OK\r\nContent-Length: nope\r\n\r\nbody".into(),
+        ])
+        .await;
+        let client = client(port);
+        let error = client
+            .post_on(&mut connection(port).await, b"<Envelope/>")
+            .await
+            .expect_err("no length to read");
+        assert!(matches!(error, CoreError::Network(_)));
+    }
+
+    #[test]
+    fn cleartext_and_userinfo_endpoints_are_refused() {
+        // The sign-in travels in a header: only https may carry it.
+        assert!(
+            ExchangeHttp::new(
+                proxy::Owner::App,
+                "http://exchange.example.com/EWS/Exchange.asmx",
+                "user",
+                "secret",
+                "",
+            )
+            .is_err()
+        );
+        assert!(
+            ExchangeHttp::new(
+                proxy::Owner::App,
+                "https://user:secret@exchange.example.com/EWS/Exchange.asmx",
+                "user",
+                "secret",
+                "",
+            )
+            .is_err()
+        );
     }
 
     #[tokio::test]

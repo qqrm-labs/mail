@@ -114,6 +114,18 @@ pub fn list(conn: &Connection, account_id: i64) -> Result<Vec<(String, i64)>> {
 /// Lets go of the folders that sit under a folder the server no longer has,
 /// marking them gone like their parent. Returns how many were let go of.
 pub fn drop_folders_under_missing(conn: &Connection, account_id: i64) -> Result<usize> {
+    // The sync state belongs to the EWS folder: a folder that comes back
+    // under the same local id must not resume from a state the server has
+    // forgotten.
+    conn.execute(
+        "DELETE FROM ews_sync_state
+         WHERE account_id = ?1 AND folder_id IN (
+             SELECT child.folder_id FROM ews_folders child
+             JOIN folders folder ON folder.id = child.folder_id
+             JOIN folders parent ON parent.id = folder.parent_id
+             WHERE child.account_id = ?1 AND parent.missing_on_server = 1)",
+        [account_id],
+    )?;
     conn.execute(
         "UPDATE folders SET missing_on_server = 1
          WHERE id IN (SELECT child.folder_id FROM ews_folders child
@@ -133,8 +145,15 @@ pub fn drop_folders_under_missing(conn: &Connection, account_id: i64) -> Result<
     Ok(dropped)
 }
 
-/// The folder is gone from the server: its local copy is marked so.
+/// The folder is gone from the server: its local copy is marked so, and its
+/// sync state goes with the mapping.
 pub fn drop_folder(conn: &Connection, account_id: i64, ews_id: &str) -> Result<()> {
+    conn.execute(
+        "DELETE FROM ews_sync_state
+         WHERE account_id = ?1 AND folder_id = (
+             SELECT folder_id FROM ews_folders WHERE account_id = ?1 AND ews_id = ?2)",
+        params![account_id, ews_id],
+    )?;
     conn.execute(
         "UPDATE folders SET missing_on_server = 1
          WHERE id = (SELECT folder_id FROM ews_folders WHERE account_id = ?1 AND ews_id = ?2)",
@@ -143,6 +162,26 @@ pub fn drop_folder(conn: &Connection, account_id: i64, ews_id: &str) -> Result<(
     conn.execute(
         "DELETE FROM ews_folders WHERE account_id = ?1 AND ews_id = ?2",
         params![account_id, ews_id],
+    )?;
+    Ok(())
+}
+
+/// Forgets one folder's item sync state, so the next sync lists the folder
+/// from the start. Used when the server no longer knows the state.
+pub fn clear_folder_state(conn: &Connection, account_id: i64, folder_id: i64) -> Result<()> {
+    conn.execute(
+        "DELETE FROM ews_sync_state WHERE account_id = ?1 AND folder_id = ?2",
+        params![account_id, folder_id],
+    )?;
+    Ok(())
+}
+
+/// Forgets the folder hierarchy's sync state, so the next sync lists every
+/// folder again.
+pub fn clear_hierarchy_state(conn: &Connection, account_id: i64) -> Result<()> {
+    conn.execute(
+        "DELETE FROM ews_sync_state WHERE account_id = ?1 AND folder_id = 0",
+        [account_id],
     )?;
     Ok(())
 }
