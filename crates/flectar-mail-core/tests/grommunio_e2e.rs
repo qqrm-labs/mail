@@ -52,6 +52,9 @@ impl Probe {
 
     /// A second account (the attendee of the meeting tests), from its own
     /// variables.
+    // The test server has a certificate from its own CA, which the app's
+    // TLS client cannot check here; the test trusts what EWS_URL names.
+    #[allow(clippy::disallowed_methods)]
     fn from_env_as(user_var: &str, pass_var: &str) -> Option<Self> {
         let url = std::env::var("EWS_URL").ok()?;
         let user = std::env::var(user_var).ok()?;
@@ -595,21 +598,13 @@ async fn folder_crud_round_trip() {
         .await
         .expect("UpdateFolder");
     let (all, _) = probe.folder_changes(None).await;
-    let current = all
-        .iter()
-        .filter(|f| f.id == child)
-        .last()
-        .expect("the child");
+    let current = all.iter().rfind(|f| f.id == child).expect("the child");
     if current.name == renamed_to {
         let (changes, next) = probe.folder_changes(Some(state)).await;
         state = next;
         // A server may replay an earlier entry for the same folder; the last
         // one is the current state.
-        let renamed = changes
-            .iter()
-            .filter(|f| f.id == child)
-            .last()
-            .expect("the rename");
+        let renamed = changes.iter().rfind(|f| f.id == child).expect("the rename");
         assert_eq!(renamed.name, renamed_to);
     } else {
         eprintln!(
@@ -631,11 +626,7 @@ async fn folder_crud_round_trip() {
         .await
         .expect("MoveFolder");
     let (changes, state) = probe.folder_changes(Some(state)).await;
-    let moved = changes
-        .iter()
-        .filter(|f| f.id == child)
-        .last()
-        .expect("the move");
+    let moved = changes.iter().rfind(|f| f.id == child).expect("the move");
     assert_eq!(moved.parent.as_deref(), Some(inbox.as_str()));
 
     let copied = probe
