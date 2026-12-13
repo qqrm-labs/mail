@@ -14,7 +14,7 @@ use super::ingest::{self, Delivery, Importer};
 use super::pacing::{self, Backoff};
 use crate::accounts::credentials::{self, Slot};
 use crate::db::repo;
-use crate::error::{CoreError, Result};
+use crate::error::{CoreError, EwsError, Result};
 use crate::events::CoreEvent;
 use crate::exchange::client::{EwsClient, ews_url};
 use crate::models::{AccountConfig, AccountSettings, now_ms, roles};
@@ -239,7 +239,7 @@ async fn sync_folder_hierarchy(
             // Exchange forgets sync states (they expire): start the listing
             // over once instead of never syncing the account again.
             Err(CoreError::Ews(error))
-                if state.is_some() && !restarted && error.contains("ErrorInvalidSyncStateData") =>
+                if state.is_some() && !restarted && error.is_invalid_sync_state() =>
             {
                 let account_id = config.id;
                 ctx.db
@@ -665,7 +665,7 @@ async fn sync_folder_items(
             // the start once. Already stored mail is matched by its
             // Message-ID, so nothing is duplicated.
             Err(CoreError::Ews(error))
-                if state.is_some() && !restarted && error.contains("ErrorInvalidSyncStateData") =>
+                if state.is_some() && !restarted && error.is_invalid_sync_state() =>
             {
                 let folder_id = folder.id;
                 ctx.db
@@ -852,10 +852,12 @@ async fn fetch_message(
             if permanent {
                 return Ok(false);
             }
-            return Err(CoreError::Ews(format!(
-                "GetItem {item_id}: {:?}: {}",
-                error.response_code, error.message_text
-            )));
+            return Err(CoreError::Ews(EwsError {
+                operation: "GetItem",
+                code: Some(error.response_code),
+                http_status: None,
+                message: format!("{item_id}: {}", error.message_text),
+            }));
         }
         Some(ResponseClass::Warning(_)) | None => return Ok(false),
     };

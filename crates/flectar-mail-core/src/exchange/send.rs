@@ -64,7 +64,7 @@ pub(crate) async fn send(
                 .into_iter()
                 .find_map(|item| item.into_inner_message())
                 .and_then(|message| message.item_id)
-                .ok_or_else(|| CoreError::Ews("Exchange saved no draft to send".into()))?;
+                .ok_or_else(|| CoreError::ews("Exchange saved no draft to send"))?;
             let draft = Draft {
                 item_id: item_id.id,
                 change_key: item_id.change_key,
@@ -129,11 +129,7 @@ fn may_have_sent(error: &CoreError) -> bool {
         CoreError::Network(_) | CoreError::Offline => true,
         // The item is no longer there: it was sent, or removed elsewhere.
         // A server error may also follow a request it took.
-        CoreError::Ews(message) => {
-            message.contains("ErrorItemNotFound")
-                || message.contains("ErrorInvalidItemId")
-                || message.contains("HTTP 5")
-        }
+        CoreError::Ews(error) => error.is_item_gone() || error.is_server_error(),
         _ => false,
     }
 }
@@ -149,18 +145,36 @@ pub(crate) async fn password(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::EwsError;
+
+    /// The error an EWS server refusal becomes.
+    fn refused(code: ews::ResponseCode, http_status: Option<u16>) -> CoreError {
+        CoreError::Ews(EwsError {
+            operation: "SendItem",
+            code: Some(code),
+            http_status,
+            message: "refused".into(),
+        })
+    }
 
     #[test]
     fn a_lost_answer_leaves_the_send_open() {
         assert!(may_have_sent(&CoreError::Network(
             "EWS SendItem: operation timed out".into()
         )));
-        assert!(may_have_sent(&CoreError::Ews(
-            "SendItem: ErrorItemNotFound: The specified object was not found".into()
+        assert!(may_have_sent(&refused(
+            ews::ResponseCode::ErrorItemNotFound,
+            None
+        )));
+        // A server error may follow a request the server took.
+        assert!(may_have_sent(&refused(
+            ews::ResponseCode::ErrorInternalServerError,
+            Some(500)
         )));
         // An outright refusal is safe to retry: nothing went out.
-        assert!(!may_have_sent(&CoreError::Ews(
-            "SendItem: ErrorInvalidRecipients: bad address".into()
+        assert!(!may_have_sent(&refused(
+            ews::ResponseCode::ErrorInvalidRecipients,
+            None
         )));
         assert!(!may_have_sent(&CoreError::Auth(
             "EWS sign-in was refused (HTTP 401)".into()

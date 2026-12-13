@@ -31,5 +31,5 @@ pub(crate) async fn user_photo(client: &EwsClient, email: &str) -> Result<Option
     BASE64_STANDARD
         .decode(compact)
         .map(Some)
-        .map_err(|error| CoreError::Ews(format!("invalid user photo: {error}")))
+        .map_err(|error| CoreError::ews(format!("invalid user photo: {error}")))
 }

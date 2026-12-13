@@ -1,7 +1,7 @@
 //! EWS operations over the Exchange HTTP connection.
 
 use super::http::ExchangeHttp;
-use crate::error::{CoreError, Result};
+use crate::error::{CoreError, EwsError, Result};
 use crate::net::proxy;
 use ews::server_version::ExchangeServerVersion;
 use ews::soap::{Envelope, Header};
@@ -53,17 +53,17 @@ impl EwsClient {
         let mut messages = response.into_response_messages();
         match messages.pop() {
             Some(ResponseClass::Success(message)) => Ok(message),
-            Some(ResponseClass::Error(error)) => Err(CoreError::Ews(format!(
-                "{}: {:?}: {}",
-                <Op as Operation>::NAME,
-                error.response_code,
-                error.message_text
-            ))),
-            Some(ResponseClass::Warning(_)) => Err(CoreError::Ews(format!(
+            Some(ResponseClass::Error(error)) => Err(CoreError::Ews(EwsError {
+                operation: <Op as Operation>::NAME,
+                code: Some(error.response_code),
+                http_status: None,
+                message: error.message_text,
+            })),
+            Some(ResponseClass::Warning(_)) => Err(CoreError::ews(format!(
                 "{}: the server answered with a warning",
                 <Op as Operation>::NAME
             ))),
-            None => Err(CoreError::Ews(format!(
+            None => Err(CoreError::ews(format!(
                 "{}: the server answered without a response message",
                 <Op as Operation>::NAME
             ))),
@@ -84,7 +84,7 @@ impl EwsClient {
         };
         let xml = envelope
             .as_xml_document()
-            .map_err(|error| CoreError::Ews(format!("{}: {error}", <Op as Operation>::NAME)))?;
+            .map_err(|error| CoreError::ews(format!("{}: {error}", <Op as Operation>::NAME)))?;
         let reply = self.http.post(&xml).await?;
         let status = reply.status;
         let bytes = reply.body;
@@ -101,18 +101,19 @@ impl EwsClient {
                 .err()
                 .map(|error| error.to_string())
                 .unwrap_or_default();
-            return Err(CoreError::Ews(format!(
-                "EWS {}: HTTP {status}{}",
-                <Op as Operation>::NAME,
-                if fault.is_empty() {
-                    String::new()
+            return Err(CoreError::Ews(EwsError {
+                operation: <Op as Operation>::NAME,
+                code: None,
+                http_status: Some(status),
+                message: if fault.is_empty() {
+                    "the server refused the request".to_string()
                 } else {
-                    format!(": {fault}")
-                }
-            )));
+                    fault
+                },
+            }));
         }
         let envelope = Envelope::<Op::Response>::from_xml_document(&bytes)
-            .map_err(|error| CoreError::Ews(format!("EWS {}: {error}", <Op as Operation>::NAME)))?;
+            .map_err(|error| CoreError::ews(format!("EWS {}: {error}", <Op as Operation>::NAME)))?;
         Ok(envelope.body)
     }
 }

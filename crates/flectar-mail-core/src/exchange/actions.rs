@@ -468,40 +468,34 @@ async fn delete_item(client: &EwsClient, item: &ItemRef) -> Result<()> {
 
 /// Whether the server refused because the item's change key moved on.
 fn stale_change_key(error: &CoreError) -> bool {
-    match error {
-        CoreError::Ews(message) => {
-            message.contains("ErrorInvalidChangeKey")
-                || message.contains("ErrorChangeKeyRequiredForWriteOperations")
-        }
-        _ => false,
-    }
+    matches!(error, CoreError::Ews(ews) if ews.is_stale_change_key())
 }
 
 /// Whether the server says the item an action names no longer exists, so
 /// the action has nothing left to do.
 fn item_is_gone(error: &CoreError) -> bool {
-    match error {
-        CoreError::Ews(message) => {
-            message.contains("ErrorItemNotFound") || message.contains("ErrorInvalidItemId")
-        }
-        _ => false,
-    }
+    matches!(error, CoreError::Ews(ews) if ews.is_item_gone())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// The error an EWS server refusal becomes.
+    fn refused(code: ews::ResponseCode) -> CoreError {
+        CoreError::Ews(crate::error::EwsError {
+            operation: "Test",
+            code: Some(code),
+            http_status: None,
+            message: "refused".into(),
+        })
+    }
+
     #[test]
     fn a_gone_item_is_finished_not_retried() {
-        assert!(item_is_gone(&CoreError::Ews(
-            "DeleteItem: ErrorItemNotFound: The specified object was not found".into()
-        )));
-        assert!(item_is_gone(&CoreError::Ews(
-            "MoveItem: ErrorInvalidItemId: bad id".into()
-        )));
-        assert!(!item_is_gone(&CoreError::Ews(
-            "MoveItem: ErrorInvalidChangeKey: stale change key".into()
+        assert!(item_is_gone(&refused(ews::ResponseCode::ErrorItemNotFound)));
+        assert!(!item_is_gone(&refused(
+            ews::ResponseCode::ErrorInvalidChangeKey
         )));
         assert!(!item_is_gone(&CoreError::Network(
             "EWS request timed out".into()
@@ -510,14 +504,14 @@ mod tests {
 
     #[test]
     fn a_rotated_change_key_is_retried() {
-        assert!(stale_change_key(&CoreError::Ews(
-            "UpdateItem: ErrorInvalidChangeKey: stale".into()
+        assert!(stale_change_key(&refused(
+            ews::ResponseCode::ErrorInvalidChangeKey
         )));
-        assert!(stale_change_key(&CoreError::Ews(
-            "DeleteItem: ErrorChangeKeyRequiredForWriteOperations: none".into()
+        assert!(stale_change_key(&refused(
+            ews::ResponseCode::ErrorChangeKeyRequiredForWriteOperations
         )));
-        assert!(!stale_change_key(&CoreError::Ews(
-            "UpdateItem: ErrorItemNotFound: gone".into()
+        assert!(!stale_change_key(&refused(
+            ews::ResponseCode::ErrorItemNotFound
         )));
     }
 }

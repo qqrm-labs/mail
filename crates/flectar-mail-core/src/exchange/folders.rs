@@ -43,7 +43,7 @@ pub(crate) async fn create(client: &EwsClient, parent: Option<&str>, name: &str)
         .inner
         .into_iter()
         .find_map(folder_id)
-        .ok_or_else(|| CoreError::Ews("CreateFolder returned no folder id".into()))
+        .ok_or_else(|| CoreError::ews("CreateFolder returned no folder id"))
 }
 
 /// Renames a mail folder on the server.

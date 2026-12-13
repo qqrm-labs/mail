@@ -228,7 +228,7 @@ impl ExchangeHttp {
         Ok(BASE64_STANDARD.encode(
             message
                 .to_bytes()
-                .map_err(|error| CoreError::Ews(format!("NTLM negotiate: {error}")))?,
+                .map_err(|error| CoreError::ews(format!("NTLM negotiate: {error}")))?,
         ))
     }
 
@@ -263,7 +263,7 @@ impl ExchangeHttp {
         Ok(BASE64_STANDARD.encode(
             message
                 .to_bytes()
-                .map_err(|error| CoreError::Ews(format!("NTLM authenticate: {error}")))?,
+                .map_err(|error| CoreError::ews(format!("NTLM authenticate: {error}")))?,
         ))
     }
 

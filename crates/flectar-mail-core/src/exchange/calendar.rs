@@ -154,7 +154,7 @@ async fn sync_calendar(
             // The stored token may have expired on the server: list the
             // calendar from the start once, as the mail sync does.
             Err(crate::error::CoreError::Ews(error))
-                if state.is_some() && !restarted && error.contains("ErrorInvalidSyncStateData") =>
+                if state.is_some() && !restarted && error.is_invalid_sync_state() =>
             {
                 db.write(move |conn| {
                     repo::caldav::set_sync_state(conn, calendar_id, None, None, now_ms())
