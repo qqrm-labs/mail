@@ -35,6 +35,8 @@ const ACTIONS_PER_TURN: usize = 50;
 const RETRY_AFTER_MS: i64 = 5 * 60 * 1000;
 /// Tries before an action that keeps failing is given up on.
 const MAX_ATTEMPTS: i64 = 8;
+/// A failed sign-in waits this long before another try.
+const AUTH_RETRY_AFTER_MS: i64 = 60 * 1000;
 
 /// Runs the account's due actions over EWS.
 pub(crate) async fn run_due_actions(
@@ -96,7 +98,7 @@ pub(crate) async fn run_due_actions(
                     // A sign-in or transport problem is not the action's
                     // fault: it waits without using up its tries.
                     let wait = match &error {
-                        CoreError::Auth(_) | CoreError::NeedsReauth => Some(60_000),
+                        CoreError::Auth(_) | CoreError::NeedsReauth => Some(AUTH_RETRY_AFTER_MS),
                         CoreError::Network(_) | CoreError::Offline => Some(RETRY_AFTER_MS),
                         _ => None,
                     };

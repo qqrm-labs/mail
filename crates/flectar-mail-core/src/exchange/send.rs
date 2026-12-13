@@ -129,7 +129,7 @@ fn may_have_sent(error: &CoreError) -> bool {
         CoreError::Network(_) | CoreError::Offline => true,
         // The item is no longer there: it was sent, or removed elsewhere.
         // A server error may also follow a request it took.
-        CoreError::Ews(error) => error.is_item_gone() || error.is_server_error(),
+        CoreError::Ews(error) => error.is_item_gone() || error.is_maybe_processed(),
         _ => false,
     }
 }
@@ -166,10 +166,15 @@ mod tests {
             ews::ResponseCode::ErrorItemNotFound,
             None
         )));
-        // A server error may follow a request the server took.
+        // A server error may follow a request the server took. A SOAP
+        // error comes over HTTP 200, so it has no HTTP status.
         assert!(may_have_sent(&refused(
             ews::ResponseCode::ErrorInternalServerError,
-            Some(500)
+            None
+        )));
+        assert!(may_have_sent(&refused(
+            ews::ResponseCode::ErrorServerBusy,
+            None
         )));
         // An outright refusal is safe to retry: nothing went out.
         assert!(!may_have_sent(&refused(

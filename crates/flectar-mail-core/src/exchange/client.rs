@@ -118,14 +118,19 @@ impl EwsClient {
     }
 }
 
-/// The EWS endpoint for an account whose server is `host`.
+/// The EWS endpoint for an account whose server is `host`: a bare host gets
+/// the standard path, while a full URL keeps the path it names (Autodiscover
+/// returns the whole endpoint, in any case or with a query).
 pub fn ews_url(host: &str) -> String {
     let host = host.trim().trim_end_matches('/');
     if host.starts_with("http://") || host.starts_with("https://") {
-        if host.ends_with("/EWS/Exchange.asmx") {
+        let Ok(mut url) = url::Url::parse(host) else {
             return host.to_owned();
+        };
+        if url.path().is_empty() || url.path() == "/" {
+            url.set_path("/EWS/Exchange.asmx");
         }
-        return format!("{host}/EWS/Exchange.asmx");
+        return url.to_string();
     }
     format!("https://{host}/EWS/Exchange.asmx")
 }
@@ -147,6 +152,16 @@ mod tests {
         assert_eq!(
             ews_url("https://exchange.example.com/"),
             "https://exchange.example.com/EWS/Exchange.asmx"
+        );
+        // A full endpoint from Autodiscover is kept as it is, whatever its
+        // case or query.
+        assert_eq!(
+            ews_url("https://owa.croc.ru/ews/exchange.asmx"),
+            "https://owa.croc.ru/ews/exchange.asmx"
+        );
+        assert_eq!(
+            ews_url("https://owa.croc.ru/EWS/Exchange.asmx?x=1"),
+            "https://owa.croc.ru/EWS/Exchange.asmx?x=1"
         );
     }
 }

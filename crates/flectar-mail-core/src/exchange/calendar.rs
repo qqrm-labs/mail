@@ -312,7 +312,8 @@ fn ics_for(item: &Message) -> Option<String> {
     let mut ics = String::from(
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Better Mail//Exchange//EN\r\nBEGIN:VEVENT\r\n",
     );
-    push_prop(&mut ics, "UID", &uid);
+    // A server value can hold anything: UID is TEXT and is escaped.
+    push_prop(&mut ics, "UID", &escape(&uid));
     push_prop(&mut ics, "DTSTAMP", &fmt_utc(now_ms()));
     if all_day {
         // An all-day event is a civil date: take the date the server's own

@@ -81,19 +81,14 @@ pub(crate) fn candidate_urls(address: &str) -> Vec<String> {
     ]
 }
 
-/// Whether `host` belongs with `domain`: the same host, a subdomain of it, or
-/// a domain it is a subdomain of. A redirect off the address's site is not
-/// followed, so the sign-in never goes to an unrelated server.
+/// Whether `host` belongs with `domain`: the same host or a subdomain of it.
+/// A parent domain is not trusted - `example.com` is another administrative
+/// zone than `corp.example.com`, and may be delegated or squatted - so a
+/// redirect there is not followed with the sign-in.
 fn same_site(domain: &str, host: &str) -> bool {
-    let domain = domain.trim_end_matches('.');
-    let host = host.trim_end_matches('.');
-    host.eq_ignore_ascii_case(domain)
-        || host
-            .to_ascii_lowercase()
-            .ends_with(&format!(".{}", domain.to_ascii_lowercase()))
-        || domain
-            .to_ascii_lowercase()
-            .ends_with(&format!(".{}", host.to_ascii_lowercase()))
+    let domain = domain.trim_end_matches('.').to_ascii_lowercase();
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    host == domain || host.ends_with(&format!(".{domain}"))
 }
 
 /// The request asking for `address`'s settings.
@@ -282,7 +277,7 @@ fn autodiscover_post(username: &str, password: &str) -> Result<Post<'static>> {
         // endpoint that answers.
         .redirect(reqwest::redirect::Policy::none())
         .timeout(TIMEOUT)
-        .user_agent(concat!("Flectar-Mail/", env!("CARGO_PKG_VERSION")))
+        .user_agent(proxy::USER_AGENT)
         .build()
         .map_err(|error| CoreError::Network(format!("Autodiscover client: {error}")))?;
     let username = username.to_owned();
@@ -322,6 +317,17 @@ async fn post_autodiscover(
         return Reply::None;
     };
     if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+        // Credentials answer a named challenge: a bare 401 from a host that
+        // is not the mail server gets nothing.
+        let offers_basic = response
+            .headers()
+            .get_all(reqwest::header::WWW_AUTHENTICATE)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .any(|value| value.to_ascii_lowercase().contains("basic"));
+        if !offers_basic {
+            return Reply::Denied;
+        }
         let Ok(asked) = request(true).await else {
             return Reply::None;
         };
@@ -485,7 +491,8 @@ mod tests {
     #[test]
     fn redirects_stay_on_the_address_site() {
         assert!(same_site("example.com", "autodiscover.example.com"));
-        assert!(same_site("corp.example.com", "example.com"));
+        // The parent domain may be another zone: no credentials there.
+        assert!(!same_site("corp.example.com", "example.com"));
         assert!(!same_site("example.com", "autodiscover.example.net"));
         assert!(!same_site("example.com", "example.com.evil.net"));
     }

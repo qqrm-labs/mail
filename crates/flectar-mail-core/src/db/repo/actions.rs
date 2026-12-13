@@ -661,7 +661,8 @@ pub fn note_change_key_retry(conn: &Connection, id: i64) -> Result<bool> {
         "UPDATE pending_actions
          SET payload = json_set(payload, '$.ewsKeyRetried', json('true')),
              state = 'pending', not_before = ?2
-         WHERE id = ?1 AND json_extract(payload, '$.ewsKeyRetried') IS NOT 1",
+         WHERE id = ?1 AND state = 'inflight'
+           AND json_extract(payload, '$.ewsKeyRetried') IS NOT 1",
         params![id, now_ms()],
     )?;
     Ok(changed > 0)

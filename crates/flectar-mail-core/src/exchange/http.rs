@@ -30,9 +30,9 @@ const MAX_HEAD_BYTES: usize = 64 * 1024;
 const MAX_REDIRECTS: usize = 3;
 
 /// A connection stream: TLS in the app, a plain socket in the tests.
-trait Stream: AsyncRead + AsyncWrite + Send + Unpin {}
-impl<T: AsyncRead + AsyncWrite + Send + Unpin> Stream for T {}
-type BoxedStream = Box<dyn Stream>;
+trait IoStream: AsyncRead + AsyncWrite + Send + Unpin {}
+impl<T: AsyncRead + AsyncWrite + Send + Unpin> IoStream for T {}
+type BoxedStream = Box<dyn IoStream>;
 
 /// An EWS endpoint and the account sign-in used on it.
 pub struct ExchangeHttp {
@@ -336,6 +336,8 @@ pub struct Reply {
     pub status: u16,
     headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    /// Whether the connection cannot carry another request.
+    closes: bool,
 }
 
 impl Reply {
@@ -349,8 +351,7 @@ impl Reply {
 
     /// Whether the server ends this connection after the reply.
     pub fn closes_connection(&self) -> bool {
-        self.header("connection")
-            .is_some_and(|value| value.eq_ignore_ascii_case("close"))
+        self.closes
     }
 
     /// Every header named `name`, case-insensitively.
@@ -363,8 +364,9 @@ impl Reply {
 }
 
 fn is_redirect(status: u16) -> bool {
-    // 304 and the unused 305/306 are not followed anywhere.
-    matches!(status, 301 | 302 | 303 | 307 | 308)
+    // 303 asks for a GET of the location, and this client only has a POST to
+    // send; 304 and the unused 305/306 are not redirects.
+    matches!(status, 301 | 302 | 307 | 308)
 }
 
 /// The NTLM challenge in one `WWW-Authenticate` value, such as
@@ -457,11 +459,24 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             if (100..200).contains(&status) {
                 continue;
             }
-            let body = self.read_body(status, &headers).await?;
+            // RFC 9112 section 9.3: HTTP/1.0 closes unless it says
+            // keep-alive, and a body delimited by the connection's end does.
+            let http_10 = head.starts_with(b"HTTP/1.0");
+            let connection: Vec<String> = headers
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("connection"))
+                .flat_map(|(_, value)| value.split(','))
+                .map(|token| token.trim().to_ascii_lowercase())
+                .collect();
+            let mut closes = connection.iter().any(|token| token == "close")
+                || (http_10 && !connection.iter().any(|token| token == "keep-alive"));
+            let (body, close_delimited) = self.read_body(status, &headers).await?;
+            closes |= close_delimited;
             return Ok(Reply {
                 status,
                 headers,
                 body,
+                closes,
             });
         }
     }
@@ -481,14 +496,15 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         }
     }
 
-    /// Reads a reply's body, by the length the reply gives it.
+    /// Reads a reply's body, by the length the reply gives it. The flag says
+    /// the body ended with the connection, which cannot be reused then.
     async fn read_body(
         &mut self,
         status: u16,
         headers: &[(String, String)],
-    ) -> std::io::Result<Vec<u8>> {
+    ) -> std::io::Result<(Vec<u8>, bool)> {
         if status == 204 || status == 304 {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), false));
         }
         // The last transfer coding decides the framing (RFC 9112 section 6.3);
         // only chunked is something this client can read.
@@ -506,7 +522,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                     "the reply uses a transfer coding this client cannot read",
                 ));
             }
-            return self.read_chunked().await;
+            return Ok((self.read_chunked().await?, false));
         }
         let lengths: Vec<&str> = headers
             .iter()
@@ -526,9 +542,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             if length > MAX_RESPONSE_BYTES {
                 return Err(too_large());
             }
-            return self.read_exact(length).await;
+            return Ok((self.read_exact(length).await?, false));
         }
-        self.read_to_end().await
+        // The body runs to the end of the connection.
+        Ok((self.read_to_end().await?, true))
     }
 
     /// Reads a body sent in chunks (RFC 9112 section 7.1).

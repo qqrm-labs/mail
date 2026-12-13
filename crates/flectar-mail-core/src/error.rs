@@ -31,7 +31,7 @@ pub enum CoreError {
     #[error("pop3 error: {0}")]
     Pop3(String),
     #[error("ews error: {0}")]
-    Ews(EwsError),
+    Ews(#[source] EwsError),
     #[error("send status uncertain: {0}")]
     SendUncertain(String),
     #[error("smtp error: {0}")]
@@ -95,7 +95,7 @@ impl EwsError {
     /// A failure that carries only a message.
     pub fn text(message: impl Into<String>) -> Self {
         Self {
-            operation: "EWS",
+            operation: "",
             code: None,
             http_status: None,
             message: message.into(),
@@ -125,15 +125,28 @@ impl EwsError {
         )
     }
 
-    /// Whether the server failed on its side, after it may have done the work.
-    pub fn is_server_error(&self) -> bool {
-        self.http_status.is_some_and(|status| status >= 500)
+    /// Whether the server's answer leaves it open whether it did the work:
+    /// an HTTP server error, or a SOAP code that does not prove a refusal.
+    pub fn is_maybe_processed(&self) -> bool {
+        if self.http_status.is_some_and(|status| status >= 500) {
+            return true;
+        }
+        matches!(
+            self.code,
+            Some(
+                ews::ResponseCode::ErrorInternalServerError
+                    | ews::ResponseCode::ErrorInternalServerTransientError
+                    | ews::ResponseCode::ErrorServerBusy
+            )
+        )
     }
 }
 
 impl std::fmt::Display for EwsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}: ", self.operation)?;
+        if !self.operation.is_empty() {
+            write!(f, "{}: ", self.operation)?;
+        }
         if let Some(code) = &self.code {
             write!(f, "{code:?}: ")?;
         }
