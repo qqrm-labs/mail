@@ -336,3 +336,87 @@ pub fn delete_item(
         raw_path,
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::testutil;
+
+    #[test]
+    fn a_read_change_refreshes_its_thread() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let (thread, message) = testutil::seed_message(&conn, "a@test.dev", "Subject", false);
+        record_item(&conn, 1, 1, "ITEM", None, Some(message)).unwrap();
+
+        assert_eq!(
+            set_item_read(&conn, 1, 1, "ITEM", true).unwrap(),
+            Some(thread)
+        );
+        let read: i64 = conn
+            .query_row("SELECT is_read FROM messages WHERE id = ?1", [message], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(read, 1);
+        let unread: i64 = conn
+            .query_row("SELECT unread_count FROM threads WHERE id = ?1", [thread], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(unread, 0);
+    }
+
+    #[test]
+    fn a_server_delete_returns_what_to_clean_up() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let (thread, message) = testutil::seed_message(&conn, "a@test.dev", "Subject", false);
+        conn.execute(
+            "UPDATE messages SET raw_path = 'C:/mail/a.eml' WHERE id = ?1",
+            [message],
+        )
+        .unwrap();
+        record_item(&conn, 1, 1, "ITEM", None, Some(message)).unwrap();
+
+        let gone = delete_item(&conn, 1, 1, "ITEM")
+            .unwrap()
+            .expect("the message went");
+        assert_eq!(gone.thread_id, Some(thread));
+        assert_eq!(gone.raw_path.as_deref(), Some("C:/mail/a.eml"));
+        let left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM messages WHERE id = ?1", [message], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn a_dropped_folder_forgets_its_sync_state() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        set_folder(&conn, 1, "A1", 1).unwrap();
+        set_folder_state(&conn, 1, 1, "STATE").unwrap();
+        drop_folder(&conn, 1, "A1").unwrap();
+        assert_eq!(folder_state(&conn, 1, 1).unwrap(), None);
+    }
+
+    #[test]
+    fn a_folder_under_a_missing_one_forgets_its_sync_state() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        conn.execute(
+            "INSERT INTO folders (id, account_id, path, parent_id) VALUES (2, 1, 'INBOX/child', 1)",
+            [],
+        )
+        .unwrap();
+        set_folder(&conn, 1, "P1", 1).unwrap();
+        set_folder(&conn, 1, "C1", 2).unwrap();
+        set_folder_state(&conn, 1, 2, "STATE").unwrap();
+
+        drop_folder(&conn, 1, "P1").unwrap();
+        assert!(drop_folders_under_missing(&conn, 1).unwrap() >= 1);
+        assert_eq!(folder_state(&conn, 1, 2).unwrap(), None);
+    }
+}
