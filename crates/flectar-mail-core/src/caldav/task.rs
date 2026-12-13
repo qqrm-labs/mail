@@ -324,7 +324,9 @@ enum Session {
     Graph { token: String },
     /// Exchange Web Services.
     Ews {
-        client: crate::exchange::client::EwsClient,
+        // Boxed: the client carries the HTTP connection and its settings,
+        // far more than the other variants.
+        client: Box<crate::exchange::client::EwsClient>,
     },
 }
 
@@ -382,7 +384,9 @@ async fn sign_in(
                 "",
             )
             .await?;
-            Ok(Session::Ews { client })
+            Ok(Session::Ews {
+                client: Box::new(client),
+            })
         }
     }
 }

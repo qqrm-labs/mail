@@ -202,9 +202,12 @@ async fn sync_calendar(
                             .to_owned();
                         // An occurrence or exception of a series keeps the
                         // series' UID: storing it would overwrite the master
-                        // row the local expander reads. The series itself
-                        // already carries its RRULE, and the exception's
-                        // fields are merged into it later.
+                        // row the local expander reads. Nothing needs
+                        // merging either: the server keeps the master's
+                        // calendar whole. Measured on grommunio: a modified
+                        // occurrence puts a RECURRENCE-ID VEVENT and an
+                        // EXDATE into it, and deleting the exception removes
+                        // them again (MS-OXWSCAL's series item).
                         if message.recurrence_id.is_some() {
                             continue;
                         }

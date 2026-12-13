@@ -29,6 +29,11 @@ const MAX_HEAD_BYTES: usize = 64 * 1024;
 /// Redirects followed during one sign-in.
 const MAX_REDIRECTS: usize = 3;
 
+/// A connection stream: TLS in the app, a plain socket in the tests.
+trait Stream: AsyncRead + AsyncWrite + Send + Unpin {}
+impl<T: AsyncRead + AsyncWrite + Send + Unpin> Stream for T {}
+type BoxedStream = Box<dyn Stream>;
+
 /// An EWS endpoint and the account sign-in used on it.
 pub struct ExchangeHttp {
     owner: proxy::Owner,
@@ -41,6 +46,10 @@ pub struct ExchangeHttp {
     /// The TLS trust of the account, built once: with imported certificates
     /// it parses them, which is not done per request.
     connector: tokio_rustls::TlsConnector,
+    /// The signed-in connection kept for the next request, if any. NTLM
+    /// authenticates a connection, so one that answered is reused instead of
+    /// paying for the handshake again.
+    connection: tokio::sync::Mutex<Option<Connection<BoxedStream>>>,
 }
 
 impl ExchangeHttp {
@@ -96,6 +105,7 @@ impl ExchangeHttp {
                 .and_then(|name| name.into_string().ok())
                 .unwrap_or_default(),
             connector: tls::connector(certificate_pem)?,
+            connection: Default::default(),
         })
     }
 
@@ -105,10 +115,22 @@ impl ExchangeHttp {
     }
 
     /// Posts one EWS request, signing in on its connection first.
+    ///
+    /// A connection that already answered is reused. One that failed or was
+    /// closed is dropped, and nothing already written is sent again: a lost
+    /// answer stays a lost answer for the caller to classify.
     pub async fn post(&self, body: &[u8]) -> Result<Reply> {
         let request = async {
-            let mut connection = self.open().await?;
-            self.post_on(&mut connection, body).await
+            let mut kept = self.connection.lock().await;
+            let mut connection = match kept.take() {
+                Some(connection) => connection,
+                None => self.open().await?,
+            };
+            let reply = self.post_on(&mut connection, body).await?;
+            if !reply.closes_connection() {
+                *kept = Some(connection);
+            }
+            Ok(reply)
         };
         tokio::time::timeout(REQUEST_TIMEOUT, request)
             .await
@@ -118,83 +140,103 @@ impl ExchangeHttp {
     /// Posts one EWS request on an open connection, answering the NTLM
     /// challenge on that connection.
     ///
-    /// The negotiate message goes with the request itself, not with a probe:
-    /// an EWS endpoint may answer another method with 405 before it asks for
-    /// a sign-in. The authenticated request then carries the same body, and
-    /// only its reply decides whether the sign-in worked, because it is the
-    /// request the server answers after accepting it.
+    /// A connection that is signed in already sends the request as it is,
+    /// and answers a new challenge directly. Otherwise the negotiate message
+    /// goes with the request itself, not with a probe: an EWS endpoint may
+    /// answer another method with 405 before it asks for a sign-in. The
+    /// authenticated request carries the same body, and only its reply
+    /// decides whether the sign-in worked, because it is the request the
+    /// server answers after accepting it.
     async fn post_on<S>(&self, connection: &mut Connection<S>, body: &[u8]) -> Result<Reply>
     where
         S: AsyncRead + AsyncWrite + Unpin,
     {
         let mut url = self.url.clone();
-        let mut redirects = 0;
-        let reply = loop {
+        let mut challenge = None;
+        if connection.authenticated {
             let path = path_and_query(&url);
-            let reply = connection
-                .request(
-                    "POST",
-                    &path,
-                    &self.host_header,
-                    &[
-                        ("Content-Type", "text/xml; charset=utf-8".to_string()),
-                        ("Authorization", format!("NTLM {}", self.negotiate_token()?)),
-                    ],
-                    Some(body),
-                )
-                .await
-                .map_err(request_error)?;
-            if is_redirect(reply.status) {
-                url = self.redirect(&url, &reply)?;
-                redirects += 1;
-                if redirects > MAX_REDIRECTS {
-                    return Err(CoreError::Auth(
-                        "EWS sign-in redirected too many times".into(),
-                    ));
-                }
-                continue;
+            let reply = self.send(connection, &path, None, body).await?;
+            if reply.status != 401 {
+                return Ok(reply);
             }
-            break reply;
-        };
-        if reply.status != 401 {
-            // Answered without a sign-in, or refused for another reason.
-            return Ok(reply);
+            // The server wants the sign-in again on this connection.
+            connection.authenticated = false;
+            challenge = reply
+                .headers("www-authenticate")
+                .find_map(ntlm_challenge)
+                .map(str::to_owned);
         }
-        let challenge = reply
-            .headers("www-authenticate")
-            .find_map(ntlm_challenge)
-            .ok_or_else(|| {
-                CoreError::Auth(format!(
-                    "EWS sign-in at {url} did not offer NTLM (HTTP 401)"
-                ))
-            })?;
+        let challenge = match challenge {
+            Some(challenge) => challenge,
+            None => {
+                let mut redirects = 0;
+                let reply = loop {
+                    let path = path_and_query(&url);
+                    let reply = self
+                        .send(connection, &path, Some(&self.negotiate_token()?), body)
+                        .await?;
+                    if is_redirect(reply.status) {
+                        url = self.redirect(&url, &reply)?;
+                        redirects += 1;
+                        if redirects > MAX_REDIRECTS {
+                            return Err(CoreError::Auth(
+                                "EWS sign-in redirected too many times".into(),
+                            ));
+                        }
+                        continue;
+                    }
+                    break reply;
+                };
+                if reply.status != 401 {
+                    // Answered without a sign-in, or refused for another reason.
+                    return Ok(reply);
+                }
+                reply
+                    .headers("www-authenticate")
+                    .find_map(ntlm_challenge)
+                    .ok_or_else(|| {
+                        CoreError::Auth(format!(
+                            "EWS sign-in at {url} did not offer NTLM (HTTP 401)"
+                        ))
+                    })?
+                    .to_owned()
+            }
+        };
         let path = path_and_query(&url);
-        let reply = connection
-            .request(
-                "POST",
-                &path,
-                &self.host_header,
-                &[
-                    ("Content-Type", "text/xml; charset=utf-8".to_string()),
-                    (
-                        "Authorization",
-                        format!("NTLM {}", self.authenticate(challenge)?),
-                    ),
-                ],
-                Some(body),
-            )
-            .await
-            .map_err(request_error)?;
+        let authenticate = self.authenticate(&challenge)?;
+        let reply = self
+            .send(connection, &path, Some(&authenticate), body)
+            .await?;
         if reply.status == 401 {
             return Err(CoreError::Auth("EWS sign-in was refused (HTTP 401)".into()));
         }
+        connection.authenticated = true;
         Ok(reply)
     }
 
-    /// A connection to the endpoint, through the account's proxy.
-    async fn open(
+    /// Sends one POST, with an NTLM message when given.
+    async fn send<S>(
         &self,
-    ) -> Result<Connection<tokio_rustls::client::TlsStream<tokio::net::TcpStream>>> {
+        connection: &mut Connection<S>,
+        path: &str,
+        ntlm: Option<&str>,
+        body: &[u8],
+    ) -> Result<Reply>
+    where
+        S: AsyncRead + AsyncWrite + Unpin,
+    {
+        let mut headers = vec![("Content-Type", "text/xml; charset=utf-8".to_string())];
+        if let Some(ntlm) = ntlm {
+            headers.push(("Authorization", format!("NTLM {ntlm}")));
+        }
+        connection
+            .request("POST", path, &self.host_header, &headers, Some(body))
+            .await
+            .map_err(request_error)
+    }
+
+    /// A connection to the endpoint, through the account's proxy.
+    async fn open(&self) -> Result<Connection<BoxedStream>> {
         // HTTP proxy semantics: an HTTP proxy gets a CONNECT tunnel here,
         // as it does for the app's other HTTP clients.
         let tcp = proxy::connect_http(self.owner, "https", &self.host, self.port)
@@ -211,7 +253,7 @@ impl ExchangeHttp {
                     tls::handshake_advice(&error)
                 ))
             })?;
-        Ok(Connection::new(stream))
+        Ok(Connection::new(Box::new(stream)))
     }
 
     /// The base64 NTLM negotiate message.
@@ -305,6 +347,12 @@ impl Reply {
             .map(|(_, value)| value.as_str())
     }
 
+    /// Whether the server ends this connection after the reply.
+    pub fn closes_connection(&self) -> bool {
+        self.header("connection")
+            .is_some_and(|value| value.eq_ignore_ascii_case("close"))
+    }
+
     /// Every header named `name`, case-insensitively.
     fn headers<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> + 'a {
         self.headers
@@ -356,6 +404,8 @@ fn split_login(username: &str) -> (String, String) {
 struct Connection<S> {
     stream: S,
     buffer: Vec<u8>,
+    /// Whether the NTLM exchange on this connection succeeded.
+    authenticated: bool,
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
@@ -363,6 +413,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         Self {
             stream,
             buffer: Vec::new(),
+            authenticated: false,
         }
     }
 
@@ -712,6 +763,13 @@ mod tests {
         )
     }
 
+    fn ok_closing(body: &str) -> String {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/xml; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
     /// The client of a local server, which stands in for Exchange so the
     /// connection logic is exercised without TLS. The endpoint is https
     /// because a real one must be; the test connection is a plain socket.
@@ -763,6 +821,61 @@ mod tests {
         assert!(requests[1].ends_with("<Envelope/>"));
         // The authenticate message differs from the negotiate one.
         assert_ne!(sent(&requests[0]), sent(&requests[1]));
+    }
+
+    #[tokio::test]
+    async fn a_signed_in_connection_skips_the_handshake() {
+        let (port, seen) = serve(vec![unauthorized(), ok("one"), ok("two")]).await;
+        let client = client(port);
+        let mut connection = connection(port).await;
+        let first = client
+            .post_on(&mut connection, b"<Envelope/>")
+            .await
+            .unwrap();
+        assert_eq!(first.body, b"one");
+        let second = client
+            .post_on(&mut connection, b"<Envelope/>")
+            .await
+            .unwrap();
+        assert_eq!(second.body, b"two");
+
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert!(requests[0].contains("Authorization: NTLM "));
+        assert!(requests[1].contains("Authorization: NTLM "));
+        // The signed-in connection sends the third request as it is.
+        assert!(!requests[2].contains("Authorization:"), "{}", requests[2]);
+        assert!(requests[2].ends_with("<Envelope/>"));
+    }
+
+    #[tokio::test]
+    async fn a_closed_reply_is_not_kept() {
+        let (port, _) = serve(vec![unauthorized(), ok_closing("done")]).await;
+        let client = client(port);
+        *client.connection.lock().await = Some(Connection::new(Box::new(
+            TcpStream::connect(("127.0.0.1", port)).await.unwrap(),
+        ) as BoxedStream));
+        let reply = client.post(b"<Envelope/>").await.unwrap();
+        assert_eq!(reply.body, b"done");
+        assert!(
+            client.connection.lock().await.is_none(),
+            "a closed connection is dropped"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_open_reply_keeps_the_connection() {
+        let (port, _) = serve(vec![unauthorized(), ok("one")]).await;
+        let client = client(port);
+        *client.connection.lock().await = Some(Connection::new(Box::new(
+            TcpStream::connect(("127.0.0.1", port)).await.unwrap(),
+        ) as BoxedStream));
+        let reply = client.post(b"<Envelope/>").await.unwrap();
+        assert_eq!(reply.body, b"one");
+        assert!(
+            client.connection.lock().await.is_some(),
+            "the signed-in connection is kept"
+        );
     }
 
     #[tokio::test]
