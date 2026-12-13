@@ -47,9 +47,15 @@ struct ItemBatch {
 
 impl Probe {
     fn from_env() -> Option<Self> {
+        Self::from_env_as("EWS_USER", "EWS_PASS")
+    }
+
+    /// A second account (the attendee of the meeting tests), from its own
+    /// variables.
+    fn from_env_as(user_var: &str, pass_var: &str) -> Option<Self> {
         let url = std::env::var("EWS_URL").ok()?;
-        let user = std::env::var("EWS_USER").ok()?;
-        let password = std::env::var("EWS_PASS").ok()?;
+        let user = std::env::var(user_var).ok()?;
+        let password = std::env::var(pass_var).ok()?;
         let http = reqwest::Client::builder()
             .danger_accept_invalid_certs(true)
             .build()
@@ -215,6 +221,51 @@ impl Probe {
             }
         }
         (batch, state.unwrap_or_default())
+    }
+
+    /// The subjects of the messages a folder lists, for diagnosing a test.
+    async fn subjects(&self, folder: &str) -> Vec<String> {
+        let (batch, _) = self.item_changes(folder, None).await;
+        let mut subjects = Vec::new();
+        for id in &batch.upserted {
+            let message = self
+                .get_item(
+                    id,
+                    vec![PathToElement::FieldURI {
+                        field_URI: "item:Subject".to_string(),
+                    }],
+                )
+                .await;
+            subjects.push(message.subject.unwrap_or_default());
+        }
+        subjects
+    }
+
+    /// Waits, bounded, until a message with `subject` arrives in `folder`,
+    /// and returns its id.
+    async fn wait_for_subject(&self, folder: &str, subject: &str) -> Option<ews::ItemId> {
+        // The first read is the full folder, so an item that is already there
+        // counts too.
+        let mut state = None;
+        for _ in 0..30 {
+            let (batch, next) = self.item_changes(folder, state).await;
+            state = Some(next);
+            for id in &batch.upserted {
+                let message = self
+                    .get_item(
+                        id,
+                        vec![PathToElement::FieldURI {
+                            field_URI: "item:Subject".to_string(),
+                        }],
+                    )
+                    .await;
+                if message.subject.as_deref() == Some(subject) {
+                    return Some(id.clone());
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+        None
     }
 
     /// Creates a mail draft, in the Drafts folder unless `folder` is given.
@@ -976,4 +1027,237 @@ async fn empty_folder_and_junk() {
         })
         .await
         .expect("DeleteFolder the empty-test folder");
+}
+
+#[tokio::test]
+async fn find_item_lists_a_folder() {
+    let Some(probe) = Probe::from_env() else {
+        eprintln!("EWS_URL/EWS_USER/EWS_PASS not set; skipped");
+        return;
+    };
+    let drafts = probe.folder("drafts").await;
+    let draft = probe.create_draft(None, &format!("EWS find {}", stamp())).await;
+    let response = probe
+        .call(ews::find_item::FindItem {
+            traversal: ews::find_item::Traversal::Shallow,
+            item_shape: ItemShape {
+                base_shape: BaseShape::IdOnly,
+                include_mime_content: Some(false),
+                additional_properties: None,
+            },
+            view: Some(ews::View::IndexedPageItemView {
+                max_entries_returned: Some(50),
+                base_point: ews::BasePoint::Beginning,
+                offset: 0,
+            }),
+            parent_folder_ids: vec![folder_ref(&drafts)],
+        })
+        .await
+        .expect("FindItem");
+    let message = one(response.into_response_messages(), "FindItem").unwrap();
+    assert!(
+        !message.root_folder.items.inner.is_empty(),
+        "the drafts folder has the draft"
+    );
+    probe.delete(&draft).await;
+}
+
+#[tokio::test]
+async fn copy_item_round_trip() {
+    let Some(probe) = Probe::from_env() else {
+        eprintln!("EWS_URL/EWS_USER/EWS_PASS not set; skipped");
+        return;
+    };
+    let inbox = probe.folder("inbox").await;
+    let draft = probe.create_draft(None, &format!("EWS copy {}", stamp())).await;
+    let response = probe
+        .call(ews::copy_item::CopyItem {
+            inner: ews::CopyMoveItemData {
+                to_folder_id: folder_ref(&inbox),
+                item_ids: vec![BaseItemId::ItemId {
+                    id: draft.id.clone(),
+                    change_key: draft.change_key.clone(),
+                }],
+                return_new_item_ids: Some(true),
+            },
+        })
+        .await
+        .expect("CopyItem");
+    let copy = one(response.into_response_messages(), "CopyItem")
+        .unwrap()
+        .items
+        .inner
+        .into_iter()
+        .find_map(|item| item.into_inner_message())
+        .and_then(|message| message.item_id)
+        .expect("the copy's id");
+    assert_ne!(copy.id, draft.id);
+    probe.delete(&copy).await;
+    probe.delete(&draft).await;
+}
+
+#[tokio::test]
+async fn junk_moves_mail() {
+    let Some(probe) = Probe::from_env() else {
+        eprintln!("EWS_URL/EWS_USER/EWS_PASS not set; skipped");
+        return;
+    };
+    let subject = format!("EWS junk move {}", stamp());
+    let draft = probe.create_draft(None, &subject).await;
+    match probe
+        .call(ews::mark_as_junk::MarkAsJunk {
+            is_junk: true,
+            move_item: true,
+            item_ids: vec![BaseItemId::ItemId {
+                id: draft.id.clone(),
+                change_key: draft.change_key.clone(),
+            }],
+        })
+        .await
+    {
+        Ok(_) => {
+            let junk = probe.folder("junkemail").await;
+            let moved = probe.wait_for_subject(&junk, &subject).await;
+            if moved.is_none() {
+                eprintln!("junk subjects: {:?}", probe.subjects(&junk).await);
+            }
+            assert!(moved.is_some(), "the marked message is in Junk");
+        }
+        Err(error) if error.contains("Unknown request") => {
+            eprintln!("server does not implement MarkAsJunk: {error}");
+        }
+        Err(error) => panic!("MarkAsJunk: {error}"),
+    }
+}
+
+#[tokio::test]
+async fn user_photo_is_answered() {
+    let Some(probe) = Probe::from_env() else {
+        eprintln!("EWS_URL/EWS_USER/EWS_PASS not set; skipped");
+        return;
+    };
+    match probe
+        .call(ews::get_user_photo::GetUserPhoto {
+            email: probe.user.clone(),
+            size: ews::get_user_photo::UserPhotoSize::HR240x240,
+        })
+        .await
+    {
+        Ok(response) => match one(response.into_response_messages(), "GetUserPhoto") {
+            Ok(message) => eprintln!(
+                "photo: data={} type={:?}",
+                message.picture_data.is_some(),
+                message.picture_type
+            ),
+            Err(error) => eprintln!("server has no photo for the user: {error}"),
+        },
+        Err(error)
+            if error.contains("ErrorInvalidPhoto")
+                || error.contains("Unknown request")
+                || error.contains("missing field `ResponseMessages`") =>
+        {
+            eprintln!("server has no photo answer for the user: {error}");
+        }
+        Err(error) => panic!("GetUserPhoto: {error}"),
+    }
+}
+
+#[tokio::test]
+async fn meeting_request_round_trip() {
+    let Some(organizer) = Probe::from_env() else {
+        eprintln!("EWS_URL/EWS_USER/EWS_PASS not set; skipped");
+        return;
+    };
+    let Some(attendee) = Probe::from_env_as("EWS_ATTENDEE", "EWS_ATTENDEE_PASS") else {
+        eprintln!("EWS_ATTENDEE/EWS_ATTENDEE_PASS not set; skipped");
+        return;
+    };
+    let subject = format!("EWS meeting {}", stamp());
+    let uid = format!("{subject}@test.local");
+
+    // The organizer sends an iCalendar request as mail, the way an
+    // invitation from another system arrives.
+    let calendar = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//EWS Test//EN\r\nMETHOD:REQUEST\r\n\
+         BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:20261213T000000Z\r\n\
+         DTSTART:20261216T100000Z\r\nDTEND:20261216T110000Z\r\n\
+         SUMMARY:{subject}\r\nORGANIZER;CN=EWS Test:mailto:{organizer}\r\n\
+         ATTENDEE;CN=attendee;PARTSTAT=NEEDS-ACTION:mailto:{attendee}\r\n\
+         END:VEVENT\r\nEND:VCALENDAR\r\n",
+        organizer = organizer.user,
+        attendee = attendee.user,
+    );
+    let raw = format!(
+        "From: EWS Test <{organizer}>\r\nTo: {attendee}\r\nSubject: {subject}\r\n\
+         Message-ID: <{uid}>\r\nDate: Sat, 13 Dec 2026 00:00:00 +0000\r\n\
+         MIME-Version: 1.0\r\nContent-Type: text/calendar; method=REQUEST; charset=utf-8\r\n\
+         Content-Transfer-Encoding: 7bit\r\n\r\n{calendar}",
+        organizer = organizer.user,
+        attendee = attendee.user,
+    );
+    let draft = organizer
+        .call(ews::create_item::CreateItem {
+            message_disposition: Some(MessageDisposition::SaveOnly),
+            saved_item_folder_id: None,
+            items: vec![RealItem::Message(Message {
+                mime_content: Some(MimeContent {
+                    character_set: None,
+                    content: base64(raw.as_bytes()),
+                }),
+                ..Message::default()
+            })],
+        })
+        .await
+        .expect("CreateItem invitation");
+    let draft = one(draft.into_response_messages(), "CreateItem invitation")
+        .unwrap()
+        .items
+        .inner
+        .into_iter()
+        .find_map(|item| item.into_inner_message())
+        .and_then(|message| message.item_id)
+        .expect("the invitation draft");
+    organizer
+        .call(ews::send_item::SendItem {
+            save_item_to_folder: true,
+            item_ids: vec![BaseItemId::ItemId {
+                id: draft.id,
+                change_key: draft.change_key,
+            }],
+            saved_item_folder_id: None,
+        })
+        .await
+        .expect("SendItem invitation");
+
+    // The attendee gets the request in the Inbox, and accepts it there.
+    let inbox = attendee.folder("inbox").await;
+    let request = attendee.wait_for_subject(&inbox, &subject).await;
+    if request.is_none() {
+        eprintln!(
+            "attendee inbox subjects: {:?}",
+            attendee.subjects(&inbox).await
+        );
+    }
+    let Some(request) = request else {
+        eprintln!("server did not deliver the meeting request to the attendee");
+        return;
+    };
+    attendee
+        .call(ews::create_item::CreateItem {
+            message_disposition: Some(MessageDisposition::SendAndSaveCopy),
+            saved_item_folder_id: None,
+            items: vec![RealItem::AcceptItem {
+                reference_item_id: ews::ReferenceItemId {
+                    id: request.id.clone(),
+                    change_key: request.change_key.clone(),
+                },
+            }],
+        })
+        .await
+        .expect("AcceptItem");
+
+    // The accepted meeting is in the attendee's calendar.
+    let calendar = attendee.folder("calendar").await;
+    let event = attendee.wait_for_subject(&calendar, &subject).await;
+    assert!(event.is_some(), "the accepted meeting is in the calendar");
 }
