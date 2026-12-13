@@ -423,6 +423,48 @@ mod tests {
     }
 
     #[test]
+    fn a_series_with_an_exception_keeps_both_events() {
+        // Taken from grommunio after exchangelib changed one occurrence and
+        // deleted another: the master carries RRULE and EXDATE, and the
+        // exception its RECURRENCE-ID.
+        let calendar = "BEGIN:VCALENDAR\r\nMETHOD:PUBLISH\r\nPRODID:gromox-oxcical\r\nVERSION:2.0\r\n\
+BEGIN:VTIMEZONE\r\nTZID:UTC\r\nBEGIN:STANDARD\r\nDTSTART:16010101T000000\r\n\
+TZOFFSETFROM:+0000\r\nTZOFFSETTO:+0000\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n\
+BEGIN:VEVENT\r\nRRULE:FREQ=WEEKLY;INTERVAL=1;BYDAY=MO;COUNT=3;WKST=MO\r\n\
+EXDATE;TZID=UTC:20270222T100000\r\nUID:series@test.local\r\n\
+SUMMARY:exchangelib exception probe\r\nDTSTART;TZID=UTC:20270208T100000\r\n\
+DTEND;TZID=UTC:20270208T110000\r\nX-MICROSOFT-CDO-INSTTYPE:1\r\nEND:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:series@test.local\r\n\
+RECURRENCE-ID;TZID=UTC:20270215T100000\r\n\
+SUMMARY:exchangelib modified occurrence\r\nDTSTART;TZID=UTC:20270215T120000\r\n\
+DTEND;TZID=UTC:20270215T130000\r\nX-MICROSOFT-CDO-INSTTYPE:3\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+        let events = parse_ics(calendar);
+        assert_eq!(events.len(), 2);
+        let master = events
+            .iter()
+            .find(|event| event.recurrence_id_ms.is_none())
+            .expect("the master");
+        assert!(
+            master
+                .rrule
+                .as_deref()
+                .is_some_and(|rule| rule.contains("FREQ=WEEKLY"))
+        );
+        let exception = events
+            .iter()
+            .find(|event| event.recurrence_id_ms.is_some())
+            .expect("the exception");
+        assert_eq!(
+            exception.summary.as_deref(),
+            Some("exchangelib modified occurrence")
+        );
+        // The deleted occurrence stays an EXDATE for the expander.
+        let (_, left_out) = crate::calendar::repetition(calendar);
+        assert_eq!(left_out.len(), 1);
+    }
+
+    #[test]
     fn an_exception_item_is_told_by_its_recurrence_id() {
         let item: Message = quick_xml::de::from_str(
             r#"<t:CalendarItem xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
