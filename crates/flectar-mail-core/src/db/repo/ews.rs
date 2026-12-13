@@ -432,6 +432,46 @@ mod tests {
     }
 
     #[test]
+    fn a_read_change_for_an_unmapped_item_is_ignored() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        assert_eq!(set_item_read(&conn, 1, 1, "NOPE", true).unwrap(), None);
+    }
+
+    #[test]
+    fn a_delete_keeps_a_message_mapped_from_another_folder() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        conn.execute(
+            "INSERT INTO folders (id, account_id, path) VALUES (2, 1, 'INBOX/other')",
+            [],
+        )
+        .unwrap();
+        let (_, message) = testutil::seed_message(&conn, "a@test.dev", "Subject", false);
+        record_item(&conn, 1, 1, "A", None, Some(message)).unwrap();
+        record_item(&conn, 1, 2, "B", None, Some(message)).unwrap();
+
+        // The item in folder 1 goes, but folder 2 still stands for the mail.
+        assert!(delete_item(&conn, 1, 1, "A").unwrap().is_none());
+        let left: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM messages WHERE id = ?1",
+                [message],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 1);
+
+        // Once the local row is in folder 2 too, the last mapping takes it.
+        conn.execute("UPDATE messages SET folder_id = 2 WHERE id = ?1", [message])
+            .unwrap();
+        let gone = delete_item(&conn, 1, 2, "B")
+            .unwrap()
+            .expect("the message went");
+        assert!(gone.thread_id.is_some());
+    }
+
+    #[test]
     fn a_dropped_folder_forgets_its_sync_state() {
         let conn = testutil::conn();
         testutil::seed_account(&conn);

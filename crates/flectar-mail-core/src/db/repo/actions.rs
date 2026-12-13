@@ -1426,6 +1426,41 @@ mod tests {
     }
 
     #[test]
+    fn the_exchange_draft_and_attempt_stay_in_the_payload() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let id = enqueue(
+            &conn,
+            1,
+            "send",
+            None,
+            None,
+            &serde_json::json!({"draftId": 9}),
+            Some(1_000),
+        )
+        .unwrap();
+        note_ews_draft(&conn, id, "DRAFT", Some("KEY")).unwrap();
+        let action = get(&conn, id).unwrap().unwrap();
+        assert_eq!(action.payload["ewsDraftId"], "DRAFT");
+        assert_eq!(action.payload["ewsDraftChangeKey"], "KEY");
+
+        note_ews_send_attempt(&conn, id).unwrap();
+        assert_eq!(
+            get(&conn, id).unwrap().unwrap().payload["ewsSendAttempted"],
+            true
+        );
+        forget_ews_send_attempt(&conn, id).unwrap();
+        assert!(
+            get(&conn, id)
+                .unwrap()
+                .unwrap()
+                .payload
+                .get("ewsSendAttempted")
+                .is_none()
+        );
+    }
+
+    #[test]
     fn a_change_key_retry_is_granted_once() {
         let conn = testutil::conn();
         testutil::seed_account(&conn);

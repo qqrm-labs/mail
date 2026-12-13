@@ -264,8 +264,23 @@ async fn sync_folder_hierarchy(
     // is not itself one of the folders being synced. Its id is read here so
     // those folders are placed at the top instead of waiting for a parent
     // that never comes.
-    let root_id = mailbox_root_id(client).await?;
-    let roles_by_id = well_known_roles(client).await?;
+    // A folder change is the only reason to ask for the root and the roles.
+    let places_folders = changes.iter().any(|change| {
+        matches!(
+            change,
+            FolderChange::Create { .. } | FolderChange::Update { .. }
+        )
+    });
+    let root_id = if places_folders {
+        mailbox_root_id(client).await?
+    } else {
+        None
+    };
+    let roles_by_id = if places_folders {
+        well_known_roles(client).await?
+    } else {
+        Default::default()
+    };
     let state = state;
     let threads = ctx
         .db
@@ -519,6 +534,8 @@ fn upsert_folders(
                 }
                 None => entry.name.clone(),
             };
+            // A folder that keeps its old path keeps its old parent too.
+            let mut keeps_parent = false;
             let folder = match repo::ews::folder_local_id(conn, account_id, &entry.ews_id)? {
                 // The folder is known: follow the server's tree by renaming it
                 // where it stands, so its messages and settings come along.
@@ -539,6 +556,7 @@ fn upsert_folders(
                                 path,
                                 "an Exchange folder's new path is taken; keeping its old one"
                             );
+                            keeps_parent = true;
                         } else {
                             repo::folders::rename_tree(
                                 conn,
@@ -582,7 +600,9 @@ fn upsert_folders(
                     )?
                 }
             };
-            repo::folders::set_parent(conn, folder, parent)?;
+            if !keeps_parent {
+                repo::folders::set_parent(conn, folder, parent)?;
+            }
             repo::ews::set_folder(conn, account_id, &entry.ews_id, folder)?;
             placed.push((entry.ews_id, folder));
         }
@@ -1213,6 +1233,70 @@ mod tests {
             .collect();
         assert!(paths.contains(&"Projects".to_string()), "{paths:?}");
         assert!(paths.contains(&"Projects (2)".to_string()), "{paths:?}");
+    }
+
+    #[test]
+    fn placing_the_same_folders_twice_changes_nothing() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        for _ in 0..2 {
+            upsert_folders(
+                &conn,
+                1,
+                vec![entry("A1", "Projects", None)],
+                &Default::default(),
+            )
+            .unwrap();
+        }
+        let projects: Vec<_> = repo::folders::list(&conn, Some(1))
+            .unwrap()
+            .into_iter()
+            .filter(|folder| folder.path == "Projects")
+            .collect();
+        assert_eq!(projects.len(), 1);
+        assert_eq!(
+            repo::ews::folder_local_id(&conn, 1, "A1").unwrap(),
+            Some(projects[0].id)
+        );
+    }
+
+    #[test]
+    fn a_taken_new_path_keeps_the_old_one_and_its_parent() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        upsert_folders(
+            &conn,
+            1,
+            vec![
+                entry("A0", "Archive", None),
+                entry("A1", "One", Some("A0")),
+                entry("A2", "Two", None),
+            ],
+            &Default::default(),
+        )
+        .unwrap();
+        let two = repo::folders::list(&conn, Some(1))
+            .unwrap()
+            .into_iter()
+            .find(|folder| folder.path == "Two")
+            .unwrap();
+        assert_eq!(two.parent_id, None);
+
+        // The server now says A2 lives under Archive as "One", but that path
+        // belongs to A1: A2 keeps its path and, with it, its parent.
+        upsert_folders(
+            &conn,
+            1,
+            vec![entry("A2", "One", Some("A0"))],
+            &Default::default(),
+        )
+        .unwrap();
+        let two = repo::folders::get(&conn, two.id).unwrap().unwrap();
+        assert_eq!(two.path, "Two");
+        assert_eq!(
+            two.parent_id, None,
+            "a folder that keeps its path keeps its parent"
+        );
     }
 
     #[test]

@@ -38,8 +38,9 @@ pub struct ExchangeHttp {
     host_header: String,
     credentials: Credentials,
     workstation: String,
-    /// Certificates the user imported for the account, as PEM.
-    certificate_pem: String,
+    /// The TLS trust of the account, built once: with imported certificates
+    /// it parses them, which is not done per request.
+    connector: tokio_rustls::TlsConnector,
 }
 
 impl ExchangeHttp {
@@ -94,7 +95,7 @@ impl ExchangeHttp {
                 .ok()
                 .and_then(|name| name.into_string().ok())
                 .unwrap_or_default(),
-            certificate_pem: certificate_pem.to_owned(),
+            connector: tls::connector(certificate_pem)?,
         })
     }
 
@@ -142,7 +143,7 @@ impl ExchangeHttp {
                     Some(body),
                 )
                 .await
-                .map_err(|error| CoreError::Network(format!("EWS request: {error}")))?;
+                .map_err(request_error)?;
             if is_redirect(reply.status) {
                 url = self.redirect(&url, &reply)?;
                 redirects += 1;
@@ -183,7 +184,7 @@ impl ExchangeHttp {
                 Some(body),
             )
             .await
-            .map_err(|error| CoreError::Network(format!("EWS request: {error}")))?;
+            .map_err(request_error)?;
         if reply.status == 401 {
             return Err(CoreError::Auth("EWS sign-in was refused (HTTP 401)".into()));
         }
@@ -194,7 +195,6 @@ impl ExchangeHttp {
     async fn open(
         &self,
     ) -> Result<Connection<tokio_rustls::client::TlsStream<tokio::net::TcpStream>>> {
-        let connector = tls::connector(&self.certificate_pem)?;
         // HTTP proxy semantics: an HTTP proxy gets a CONNECT tunnel here,
         // as it does for the app's other HTTP clients.
         let tcp = proxy::connect_http(self.owner, "https", &self.host, self.port)
@@ -203,7 +203,7 @@ impl ExchangeHttp {
         // rustls wants the bare name or address, not the Host header's
         // bracketed IPv6 form.
         let tls_host = self.host.trim_start_matches('[').trim_end_matches(']');
-        let stream = tls::handshake(&connector, tcp, tls_host)
+        let stream = tls::handshake(&self.connector, tcp, tls_host)
             .await
             .map_err(|error| {
                 CoreError::Tls(format!(
@@ -376,8 +376,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         body: Option<&[u8]>,
     ) -> std::io::Result<Reply> {
         let mut head = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: Flectar-Mail/{}\r\nAccept-Encoding: identity\r\nConnection: keep-alive\r\n",
-            env!("CARGO_PKG_VERSION")
+            "{method} {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: {}\r\nAccept-Encoding: identity\r\nConnection: keep-alive\r\n",
+            proxy::USER_AGENT
         );
         for (name, value) in headers {
             head.push_str(&format!("{name}: {value}\r\n"));
@@ -473,7 +473,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 .parse::<usize>()
                 .map_err(|_| protocol("the reply gives an invalid length"))?;
             if length > MAX_RESPONSE_BYTES {
-                return Err(protocol("the reply is too large"));
+                return Err(too_large());
             }
             return self.read_exact(length).await;
         }
@@ -498,7 +498,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             }
             // The size comes from the server: add it without overflowing.
             if size > MAX_RESPONSE_BYTES.saturating_sub(body.len()) {
-                return Err(protocol("the reply is too large"));
+                return Err(too_large());
             }
             body.extend_from_slice(&self.read_exact(size).await?);
             if self.read_exact(2).await? != b"\r\n" {
@@ -537,7 +537,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
     async fn read_to_end(&mut self) -> std::io::Result<Vec<u8>> {
         loop {
             if self.buffer.len() > MAX_RESPONSE_BYTES {
-                return Err(protocol("the reply is too large"));
+                return Err(too_large());
             }
             if self.fill().await? == 0 {
                 return Ok(std::mem::take(&mut self.buffer));
@@ -599,6 +599,36 @@ fn parse_head(head: &[u8]) -> std::io::Result<(u16, Vec<(String, String)>)> {
 
 fn protocol(message: &str) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidData, message)
+}
+
+/// A reply larger than the client accepts, raised as an I/O error by the
+/// reader and mapped back to its typed error.
+#[derive(Debug)]
+struct TooLarge;
+
+impl std::fmt::Display for TooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the reply is too large")
+    }
+}
+
+impl std::error::Error for TooLarge {}
+
+fn too_large() -> std::io::Error {
+    std::io::Error::other(TooLarge)
+}
+
+/// The app error of a failed HTTP exchange, keeping a too-large reply
+/// distinguishable from an ordinary network failure.
+fn request_error(error: std::io::Error) -> CoreError {
+    if error.get_ref().is_some_and(|inner| inner.is::<TooLarge>()) {
+        CoreError::ResponseTooLarge {
+            context: "EWS response",
+            max_bytes: MAX_RESPONSE_BYTES,
+        }
+    } else {
+        CoreError::Network(format!("EWS request: {error}"))
+    }
 }
 
 #[cfg(test)]
@@ -783,6 +813,90 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(reply.body, b"hello world");
+    }
+
+    #[tokio::test]
+    async fn a_reply_with_conflicting_lengths_is_refused() {
+        // Two different lengths are a smuggling risk, not a detail.
+        let (port, _) = serve(vec![
+            unauthorized(),
+            "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nContent-Length: 5\r\n\r\nhello".into(),
+        ])
+        .await;
+        let client = client(port);
+        let error = client
+            .post_on(&mut connection(port).await, b"<Envelope/>")
+            .await
+            .expect_err("no length to trust");
+        assert!(matches!(error, CoreError::Network(_)));
+    }
+
+    #[tokio::test]
+    async fn a_204_leaves_the_connection_in_step() {
+        // A reply without a body must not eat the next reply's head.
+        let (port, _) = serve(vec![
+            unauthorized(),
+            "HTTP/1.1 204 No Content\r\n\r\n".into(),
+            unauthorized(),
+            ok("next"),
+        ])
+        .await;
+        let client = client(port);
+        let mut connection = connection(port).await;
+        let first = client
+            .post_on(&mut connection, b"<Envelope/>")
+            .await
+            .unwrap();
+        assert_eq!(first.status, 204);
+        assert!(first.body.is_empty());
+        let second = client
+            .post_on(&mut connection, b"<Envelope/>")
+            .await
+            .unwrap();
+        assert_eq!(second.body, b"next");
+    }
+
+    #[tokio::test]
+    async fn a_same_server_redirect_is_followed() {
+        let (port, seen) = serve(vec![
+            "HTTP/1.1 302 Found\r\nLocation: /owa/auth.owa\r\nContent-Length: 0\r\n\r\n".into(),
+            unauthorized(),
+            ok("mail"),
+        ])
+        .await;
+        let client = client(port);
+        let reply = client
+            .post_on(&mut connection(port).await, b"<Envelope/>")
+            .await
+            .unwrap();
+        assert_eq!(reply.body, b"mail");
+        let requests = seen.lock().unwrap();
+        assert!(
+            requests[1].starts_with("POST /owa/auth.owa HTTP/1.1"),
+            "{}",
+            requests[1]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_oversized_reply_keeps_its_typed_error() {
+        let (port, _) = serve(vec![
+            unauthorized(),
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                MAX_RESPONSE_BYTES + 1
+            ),
+        ])
+        .await;
+        let client = client(port);
+        let error = client
+            .post_on(&mut connection(port).await, b"<Envelope/>")
+            .await
+            .expect_err("too large");
+        assert!(
+            matches!(error, CoreError::ResponseTooLarge { .. }),
+            "{error:?}"
+        );
     }
 
     #[tokio::test]

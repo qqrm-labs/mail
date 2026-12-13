@@ -37,6 +37,13 @@ struct LiveFolder {
     name: String,
 }
 
+/// The folder changes of one or more sync pages.
+#[derive(Default, Debug)]
+struct FolderBatch {
+    folders: Vec<LiveFolder>,
+    deleted: Vec<String>,
+}
+
 /// The item changes of one or more sync pages.
 #[derive(Default, Debug)]
 struct ItemBatch {
@@ -144,8 +151,8 @@ impl Probe {
     }
 
     /// Every folder under the mailbox root, from a full or a continued sync.
-    async fn folder_changes(&self, state: Option<String>) -> (Vec<LiveFolder>, String) {
-        let mut folders = Vec::new();
+    async fn folder_changes(&self, state: Option<String>) -> (FolderBatch, String) {
+        let mut batch = FolderBatch::default();
         let mut state = state;
         let mut pages = 0;
         loop {
@@ -173,20 +180,26 @@ impl Probe {
                 .expect("SyncFolderHierarchy");
             let message = one(response.into_response_messages(), "SyncFolderHierarchy").unwrap();
             for change in message.changes.inner {
-                if let ews::sync_folder_hierarchy::Change::Create { folder }
-                | ews::sync_folder_hierarchy::Change::Update { folder } = change
-                    && let ews::Folder::Folder {
-                        folder_id: Some(id),
-                        parent_folder_id,
-                        display_name,
-                        ..
-                    } = folder
-                {
-                    folders.push(LiveFolder {
-                        id: id.id,
-                        parent: parent_folder_id.map(|parent| parent.id),
-                        name: display_name.unwrap_or_default(),
-                    });
+                match change {
+                    ews::sync_folder_hierarchy::Change::Create { folder }
+                    | ews::sync_folder_hierarchy::Change::Update { folder } => {
+                        if let ews::Folder::Folder {
+                            folder_id: Some(id),
+                            parent_folder_id,
+                            display_name,
+                            ..
+                        } = folder
+                        {
+                            batch.folders.push(LiveFolder {
+                                id: id.id,
+                                parent: parent_folder_id.map(|parent| parent.id),
+                                name: display_name.unwrap_or_default(),
+                            });
+                        }
+                    }
+                    ews::sync_folder_hierarchy::Change::Delete { folder_id } => {
+                        batch.deleted.push(folder_id.id);
+                    }
                 }
             }
             state = Some(message.sync_state);
@@ -195,7 +208,7 @@ impl Probe {
                 break;
             }
         }
-        (folders, state.unwrap_or_default())
+        (batch, state.unwrap_or_default())
     }
 
     /// One folder's item changes, read page by page.
@@ -477,8 +490,9 @@ async fn folders_mail_and_send_round_trip() {
     let root = probe.folder("msgfolderroot").await;
     eprintln!("root={root}");
 
-    let (folders, _) = probe.folder_changes(None).await;
-    let inbox_parent = folders
+    let (batch, _) = probe.folder_changes(None).await;
+    let inbox_parent = batch
+        .folders
         .iter()
         .find(|folder| folder.name == "Inbox")
         .and_then(|folder| folder.parent.clone())
@@ -611,8 +625,12 @@ async fn folder_crud_round_trip() {
     let child = create_folder(&probe, &parent, &format!("e2e-{tag}-child")).await;
 
     // The hierarchy shows the child under the parent.
-    let (folders, mut state) = probe.folder_changes(None).await;
-    let listed = folders.iter().find(|f| f.id == child).expect("the child");
+    let (batch, mut state) = probe.folder_changes(None).await;
+    let listed = batch
+        .folders
+        .iter()
+        .find(|f| f.id == child)
+        .expect("the child");
     assert_eq!(listed.parent.as_deref(), Some(parent.as_str()));
 
     // Rename it, and see the update from the state we just read.
@@ -634,13 +652,21 @@ async fn folder_crud_round_trip() {
         .await
         .expect("UpdateFolder");
     let (all, _) = probe.folder_changes(None).await;
-    let current = all.iter().rfind(|f| f.id == child).expect("the child");
+    let current = all
+        .folders
+        .iter()
+        .rfind(|f| f.id == child)
+        .expect("the child");
     if current.name == renamed_to {
         let (changes, next) = probe.folder_changes(Some(state)).await;
         state = next;
         // A server may replay an earlier entry for the same folder; the last
         // one is the current state.
-        let renamed = changes.iter().rfind(|f| f.id == child).expect("the rename");
+        let renamed = changes
+            .folders
+            .iter()
+            .rfind(|f| f.id == child)
+            .expect("the rename");
         assert_eq!(renamed.name, renamed_to);
     } else {
         eprintln!(
@@ -662,7 +688,11 @@ async fn folder_crud_round_trip() {
         .await
         .expect("MoveFolder");
     let (changes, state) = probe.folder_changes(Some(state)).await;
-    let moved = changes.iter().rfind(|f| f.id == child).expect("the move");
+    let moved = changes
+        .folders
+        .iter()
+        .rfind(|f| f.id == child)
+        .expect("the move");
     assert_eq!(moved.parent.as_deref(), Some(inbox.as_str()));
 
     let copied = probe
@@ -699,8 +729,18 @@ async fn folder_crud_round_trip() {
             .expect("DeleteFolder");
     }
     let (changes, _) = probe.folder_changes(Some(state)).await;
+    // Deletions come back as Delete changes (a server may report them over
+    // more than one sync).
+    assert!(
+        !changes.deleted.is_empty(),
+        "the deletions are reported: {changes:?}"
+    );
+    let (all, _) = probe.folder_changes(None).await;
     for folder in [&parent, &child, &copied] {
-        assert!(!changes.iter().any(|f| &f.id == folder), "{folder} is gone");
+        assert!(
+            !all.folders.iter().any(|f| &f.id == folder),
+            "{folder} is gone from the full listing"
+        );
     }
 }
 

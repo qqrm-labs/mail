@@ -113,12 +113,9 @@ async fn sync_calendar(
 ) -> Result<(bool, Vec<NewEventInfo>)> {
     let (url, sync_token) = db
         .read(move |conn| {
-            let calendar = repo::caldav::list_calendars(conn, Some(account_id))?
-                .into_iter()
-                .find(|calendar| calendar.id == calendar_id)
-                .ok_or_else(|| {
-                    crate::error::CoreError::NotFound(format!("calendar {calendar_id}"))
-                })?;
+            let calendar = repo::caldav::get_calendar(conn, calendar_id)?.ok_or_else(|| {
+                crate::error::CoreError::NotFound(format!("calendar {calendar_id}"))
+            })?;
             let (_, sync_token) = repo::caldav::sync_state(conn, calendar_id)?;
             Ok((calendar.url, sync_token))
         })
@@ -474,6 +471,24 @@ DTEND;TZID=UTC:20270215T130000\r\nX-MICROSOFT-CDO-INSTTYPE:3\r\nEND:VEVENT\r\nEN
         // The deleted occurrence stays an EXDATE for the expander.
         let (_, left_out) = crate::calendar::repetition(calendar);
         assert_eq!(left_out.len(), 1);
+    }
+
+    #[test]
+    fn an_all_day_event_keeps_the_servers_date() {
+        let item: Message = quick_xml::de::from_str(
+            r#"<t:CalendarItem xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+                 <t:ItemId Id="AAA" ChangeKey="BBB"/>
+                 <t:Subject>Holiday</t:Subject>
+                 <t:Start>2026-12-15T00:00:00+05:00</t:Start>
+                 <t:End>2026-12-16T00:00:00+05:00</t:End>
+                 <t:IsAllDayEvent>true</t:IsAllDayEvent>
+               </t:CalendarItem>"#,
+        )
+        .unwrap();
+        let ics = ics_for(&item).unwrap();
+        // The date the server names, not its UTC instant (the day before).
+        assert!(ics.contains("DTSTART;VALUE=DATE:20261215"), "{ics}");
+        assert!(ics.contains("DTEND;VALUE=DATE:20261216"), "{ics}");
     }
 
     #[test]
