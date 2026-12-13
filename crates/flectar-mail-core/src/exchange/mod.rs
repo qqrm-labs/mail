@@ -9,6 +9,7 @@
 //! [MS-OXWSCORE]: https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxwscore/
 
 pub(crate) mod actions;
+pub(crate) mod autodiscover;
 pub(crate) mod calendar;
 pub mod client;
 pub(crate) mod folders;
