@@ -205,7 +205,12 @@ impl ExchangeHttp {
         let tls_host = self.host.trim_start_matches('[').trim_end_matches(']');
         let stream = tls::handshake(&connector, tcp, tls_host)
             .await
-            .map_err(|error| CoreError::Network(format!("EWS TLS: {error}")))?;
+            .map_err(|error| {
+                CoreError::Tls(format!(
+                    "EWS TLS: {error}. {}",
+                    tls::handshake_advice(&error)
+                ))
+            })?;
         Ok(Connection::new(stream))
     }
 
@@ -310,7 +315,8 @@ impl Reply {
 }
 
 fn is_redirect(status: u16) -> bool {
-    (300..400).contains(&status)
+    // 304 and the unused 305/306 are not followed anywhere.
+    matches!(status, 301 | 302 | 303 | 307 | 308)
 }
 
 /// The NTLM challenge in one `WWW-Authenticate` value, such as

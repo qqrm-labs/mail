@@ -654,6 +654,19 @@ pub fn forget_ews_send_attempt(conn: &Connection, id: i64) -> Result<()> {
     Ok(())
 }
 
+/// Makes an action due again after its item's change key went stale, once:
+/// returns whether this is the first such retry.
+pub fn note_change_key_retry(conn: &Connection, id: i64) -> Result<bool> {
+    let changed = conn.execute(
+        "UPDATE pending_actions
+         SET payload = json_set(payload, '$.ewsKeyRetried', json('true')),
+             state = 'pending', not_before = ?2
+         WHERE id = ?1 AND json_extract(payload, '$.ewsKeyRetried') IS NOT 1",
+        params![id, now_ms()],
+    )?;
+    Ok(changed > 0)
+}
+
 /// Make a still-pending action due immediately ("send now" / skip the undo
 /// window). Returns the action's account_id so the caller can nudge that actor,
 /// or None if it was already claimed/cancelled/sent.
@@ -1410,5 +1423,26 @@ mod tests {
                     .all(|action| action.id != id)
             );
         }
+    }
+
+    #[test]
+    fn a_change_key_retry_is_granted_once() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let id = enqueue(
+            &conn,
+            1,
+            "mark_read",
+            None,
+            None,
+            &serde_json::json!({}),
+            Some(1_000),
+        )
+        .unwrap();
+        assert!(try_claim(&conn, id).unwrap());
+        assert!(note_change_key_retry(&conn, id).unwrap());
+        assert_eq!(get(&conn, id).unwrap().unwrap().state, "pending");
+        // The second stale-key answer is a normal failure.
+        assert!(!note_change_key_retry(&conn, id).unwrap());
     }
 }

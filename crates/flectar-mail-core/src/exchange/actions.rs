@@ -77,6 +77,48 @@ pub(crate) async fn run_due_actions(
                         "Exchange action failed"
                     );
                     let message = error.to_string();
+                    // A rotated change key is fetched again, once, instead of
+                    // burning the action's tries.
+                    if stale_change_key(&error)
+                        && let Some(message_id) = action.message_id
+                        && ctx
+                            .db
+                            .write(move |conn| {
+                                repo::actions::note_change_key_retry(conn, action_id)
+                            })
+                            .await?
+                    {
+                        ctx.db
+                            .write(move |conn| repo::ews::forget_change_key(conn, message_id))
+                            .await?;
+                        continue;
+                    }
+                    // A sign-in or transport problem is not the action's
+                    // fault: it waits without using up its tries.
+                    let wait = match &error {
+                        CoreError::Auth(_) | CoreError::NeedsReauth => Some(60_000),
+                        CoreError::Network(_) | CoreError::Offline => Some(RETRY_AFTER_MS),
+                        _ => None,
+                    };
+                    if let Some(wait) = wait {
+                        let saved = message.clone();
+                        ctx.db
+                            .write(move |conn| {
+                                repo::actions::defer_offline(
+                                    conn,
+                                    action_id,
+                                    now_ms() + wait,
+                                    &saved,
+                                )
+                            })
+                            .await?;
+                        ctx.bus.emit(CoreEvent::ActionState {
+                            action_id,
+                            state: "retrying".into(),
+                            error: Some(message),
+                        });
+                        continue;
+                    }
                     // The item the action was about is gone: what it wanted
                     // is already the case, so it is finished, not retried.
                     if item_is_gone(&error) {
@@ -424,6 +466,17 @@ async fn delete_item(client: &EwsClient, item: &ItemRef) -> Result<()> {
     Ok(())
 }
 
+/// Whether the server refused because the item's change key moved on.
+fn stale_change_key(error: &CoreError) -> bool {
+    match error {
+        CoreError::Ews(message) => {
+            message.contains("ErrorInvalidChangeKey")
+                || message.contains("ErrorChangeKeyRequiredForWriteOperations")
+        }
+        _ => false,
+    }
+}
+
 /// Whether the server says the item an action names no longer exists, so
 /// the action has nothing left to do.
 fn item_is_gone(error: &CoreError) -> bool {
@@ -452,6 +505,19 @@ mod tests {
         )));
         assert!(!item_is_gone(&CoreError::Network(
             "EWS request timed out".into()
+        )));
+    }
+
+    #[test]
+    fn a_rotated_change_key_is_retried() {
+        assert!(stale_change_key(&CoreError::Ews(
+            "UpdateItem: ErrorInvalidChangeKey: stale".into()
+        )));
+        assert!(stale_change_key(&CoreError::Ews(
+            "DeleteItem: ErrorChangeKeyRequiredForWriteOperations: none".into()
+        )));
+        assert!(!stale_change_key(&CoreError::Ews(
+            "UpdateItem: ErrorItemNotFound: gone".into()
         )));
     }
 }

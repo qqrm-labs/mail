@@ -90,4 +90,29 @@ mod test {
 
         assert_deserialized_content(content, response);
     }
+
+    #[test]
+    fn test_deserialize_mark_as_junk_response_without_moved_item_id() {
+        // Some servers answer a successful call without the element.
+        let content = r#"
+            <m:MarkAsJunkResponse
+                xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages"
+                xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+              <m:ResponseMessages>
+                <m:MarkAsJunkResponseMessage ResponseClass="Success">
+                  <m:ResponseCode>NoError</m:ResponseCode>
+                </m:MarkAsJunkResponseMessage>
+              </m:ResponseMessages>
+            </m:MarkAsJunkResponse>"#;
+
+        let response = MarkAsJunkResponse {
+            response_messages: ResponseMessages {
+                response_messages: vec![ResponseClass::Success(MarkAsJunkResponseMessage {
+                    moved_item_id: None,
+                })],
+            },
+        };
+
+        assert_deserialized_content(content, response);
+    }
 }

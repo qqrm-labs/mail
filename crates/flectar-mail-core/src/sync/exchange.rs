@@ -1,7 +1,7 @@
 //! Exchange accounts: mail sync over Exchange Web Services.
 //!
-//! One session signs in to the account's EWS endpoint (NTLM, then the
-//! server's session cookie), lists the folder hierarchy, and syncs each mail
+//! Each connection answers the EWS endpoint's NTLM challenge (see
+//! [`crate::exchange::http`]), the folder hierarchy is listed, and each mail
 //! folder's items incrementally. New messages are stored through the shared
 //! importer, and the server's sync state is kept so the next sync only asks
 //! for changes.
@@ -265,6 +265,7 @@ async fn sync_folder_hierarchy(
     // those folders are placed at the top instead of waiting for a parent
     // that never comes.
     let root_id = mailbox_root_id(client).await?;
+    let roles_by_id = well_known_roles(client).await?;
     let state = state;
     let threads = ctx
         .db
@@ -307,7 +308,7 @@ async fn sync_folder_hierarchy(
                 // children have too.
                 while repo::ews::purge_missing(&tx, account_id)? > 0 {}
             }
-            let left_out = upsert_folders(&tx, account_id, pending)?;
+            let left_out = upsert_folders(&tx, account_id, pending, &roles_by_id)?;
             // A folder that could not be placed is listed again only by a
             // full sync, so the state is kept back until every folder is in.
             if left_out == 0
@@ -352,6 +353,65 @@ async fn mailbox_root_id(client: &EwsClient) -> Result<Option<String>> {
         }
     }
     Ok(None)
+}
+
+/// The roles of Exchange's well-known folders by EWS id. Display names are
+/// localized ("Входящие"), so the roles cannot come from them alone.
+async fn well_known_roles(client: &EwsClient) -> Result<std::collections::HashMap<String, String>> {
+    const WELL_KNOWN: &[(&str, &str)] = &[
+        ("inbox", roles::INBOX),
+        ("sentitems", roles::SENT),
+        ("drafts", roles::DRAFTS),
+        ("deleteditems", roles::TRASH),
+        ("junkemail", roles::SPAM),
+        ("archive", roles::ARCHIVE),
+    ];
+    let response = client
+        .call_raw(GetFolder {
+            folder_shape: FolderShape {
+                base_shape: BaseShape::IdOnly,
+                additional_properties: None,
+            },
+            folder_ids: WELL_KNOWN
+                .iter()
+                .map(|(id, _)| BaseFolderId::DistinguishedFolderId {
+                    id: (*id).to_string(),
+                    change_key: None,
+                    mailbox: None,
+                })
+                .collect(),
+        })
+        .await?;
+    let mut roles_by_id = std::collections::HashMap::new();
+    // One response message per requested folder, in order; a folder this
+    // mailbox does not have answers with an error and is left out.
+    for (message, (_, role)) in response
+        .into_response_messages()
+        .into_iter()
+        .zip(WELL_KNOWN)
+    {
+        let ResponseClass::Success(message) = message else {
+            continue;
+        };
+        for folder in message.folders.inner {
+            if let Some(id) = folder_ews_id(&folder) {
+                roles_by_id.insert(id.to_owned(), (*role).to_owned());
+            }
+        }
+    }
+    Ok(roles_by_id)
+}
+
+/// The EWS id of any folder kind.
+fn folder_ews_id(folder: &Folder) -> Option<&str> {
+    let folder_id = match folder {
+        Folder::Folder { folder_id, .. }
+        | Folder::CalendarFolder { folder_id, .. }
+        | Folder::ContactsFolder { folder_id, .. }
+        | Folder::TasksFolder { folder_id, .. }
+        | Folder::SearchFolder { folder_id, .. } => folder_id,
+    };
+    folder_id.as_ref().map(|id| id.id.as_str())
 }
 
 /// One EWS folder to place: its EWS id, shown name and EWS parent.
@@ -413,6 +473,7 @@ fn upsert_folders(
     conn: &rusqlite::Connection,
     account_id: i64,
     mut pending: Vec<FolderEntry>,
+    roles_by_id: &std::collections::HashMap<String, String>,
 ) -> Result<usize> {
     // A folder whose parent is neither here nor placed yet waits a round;
     // a cycle in the server's tree would otherwise loop forever.
@@ -464,6 +525,12 @@ fn upsert_folders(
                 Some(folder) => {
                     let current = repo::folders::get(conn, folder)?
                         .ok_or_else(|| CoreError::NotFound(format!("folder {folder}")))?;
+                    // A folder stored before its role was known gets it now.
+                    if current.role.is_none()
+                        && let Some(role) = roles_by_id.get(&entry.ews_id)
+                    {
+                        repo::folders::set_role(conn, folder, role)?;
+                    }
                     if current.path != path {
                         if repo::folders::path_exists(conn, account_id, &path)? {
                             tracing::warn!(
@@ -485,9 +552,14 @@ fn upsert_folders(
                     folder
                 }
                 None => {
-                    // Roles belong to the top-level well-known folders only.
+                    // Roles belong to the top-level folders only, and the
+                    // server's own ids name the well-known ones whatever
+                    // language their display names are in.
                     let role = match parent {
-                        None => role_for_name(&entry.name),
+                        None => roles_by_id
+                            .get(&entry.ews_id)
+                            .map(String::as_str)
+                            .or_else(|| role_for_name(&entry.name)),
                         Some(_) => None,
                     };
                     // Exchange lets two folders share a name; the local tree
@@ -761,16 +833,29 @@ async fn fetch_message(
     let message = match messages.pop() {
         Some(ResponseClass::Success(message)) => message,
         Some(ResponseClass::Error(error)) => {
-            // One item Exchange cannot hand over must not hold the whole
-            // folder back, but it is named rather than lost silently.
+            // An item Exchange will never hand over must not hold the whole
+            // folder back; a transient refusal must, or the state would pass
+            // it and the mail would never be fetched again.
+            let permanent = matches!(
+                error.response_code,
+                ews::ResponseCode::ErrorItemNotFound
+                    | ews::ResponseCode::ErrorMimeContentConversionFailed
+            );
             tracing::warn!(
                 account_id = config.id,
                 item_id,
                 code = ?error.response_code,
                 text = %error.message_text,
+                permanent,
                 "Exchange could not give one item"
             );
-            return Ok(false);
+            if permanent {
+                return Ok(false);
+            }
+            return Err(CoreError::Ews(format!(
+                "GetItem {item_id}: {:?}: {}",
+                error.response_code, error.message_text
+            )));
         }
         Some(ResponseClass::Warning(_)) | None => return Ok(false),
     };
@@ -789,9 +874,16 @@ async fn fetch_message(
             continue;
         };
         // The content may be wrapped, so spaces and line breaks are dropped
-        // before decoding, as the MIME reader does.
-        let raw = crate::mime::decode_base64_transfer(mime.content.as_bytes())
-            .ok_or_else(|| CoreError::Ews("message content is not base64".into()))?;
+        // before decoding, as the MIME reader does. One item that cannot be
+        // read must not hold the folder back forever.
+        let Some(raw) = crate::mime::decode_base64_transfer(mime.content.as_bytes()) else {
+            tracing::warn!(
+                account_id = config.id,
+                item_id,
+                "Exchange sent MIME content that is not base64"
+            );
+            continue;
+        };
         let received_ms = message
             .date_time_received
             .map(|time| time.0.unix_timestamp() * 1000);
@@ -867,6 +959,21 @@ async fn store(
                     &item_id,
                     change_key.as_deref(),
                     Some(existing.id),
+                )?;
+                return Ok(None);
+            }
+            // A replayed item (a restart, or a message without a Message-ID)
+            // must not be imported twice.
+            if let Some(existing) =
+                repo::ews::message_for_item(tx, account_id, folder_id, &item_id)?
+            {
+                repo::ews::record_item(
+                    tx,
+                    account_id,
+                    folder_id,
+                    &item_id,
+                    change_key.as_deref(),
+                    Some(existing),
                 )?;
                 return Ok(None);
             }
@@ -1040,6 +1147,7 @@ mod tests {
                 entry("A2", "Archive", None),
                 entry("A1", "2026", Some("A2")),
             ],
+            &Default::default(),
         )
         .unwrap();
 
@@ -1062,7 +1170,13 @@ mod tests {
     fn a_folder_whose_parent_is_unknown_is_left_out() {
         let conn = testutil::conn();
         testutil::seed_account(&conn);
-        let left_out = upsert_folders(&conn, 1, vec![entry("B1", "Orphan", Some("gone"))]).unwrap();
+        let left_out = upsert_folders(
+            &conn,
+            1,
+            vec![entry("B1", "Orphan", Some("gone"))],
+            &Default::default(),
+        )
+        .unwrap();
         assert_eq!(left_out, 1);
         assert!(
             !repo::folders::list(&conn, Some(1))
@@ -1080,6 +1194,7 @@ mod tests {
             &conn,
             1,
             vec![entry("A1", "Projects", None), entry("A2", "Projects", None)],
+            &Default::default(),
         )
         .unwrap();
         let first = repo::ews::folder_local_id(&conn, 1, "A1")
@@ -1096,6 +1211,41 @@ mod tests {
             .collect();
         assert!(paths.contains(&"Projects".to_string()), "{paths:?}");
         assert!(paths.contains(&"Projects (2)".to_string()), "{paths:?}");
+    }
+
+    #[test]
+    fn well_known_folders_get_their_role_by_ews_id() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let roles = std::collections::HashMap::from([("A1".to_string(), roles::INBOX.to_string())]);
+        upsert_folders(&conn, 1, vec![entry("A1", "Входящие", None)], &roles).unwrap();
+        let folder = repo::folders::list(&conn, Some(1))
+            .unwrap()
+            .into_iter()
+            .find(|folder| folder.path == "Входящие")
+            .unwrap();
+        assert_eq!(folder.role.as_deref(), Some(roles::INBOX));
+    }
+
+    #[test]
+    fn a_known_folder_gains_its_role_later() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        upsert_folders(
+            &conn,
+            1,
+            vec![entry("A1", "Inbox", None)],
+            &Default::default(),
+        )
+        .unwrap();
+        let roles = std::collections::HashMap::from([("A1".to_string(), roles::INBOX.to_string())]);
+        upsert_folders(&conn, 1, vec![entry("A1", "Inbox", None)], &roles).unwrap();
+        let folder = repo::folders::list(&conn, Some(1))
+            .unwrap()
+            .into_iter()
+            .find(|folder| folder.path == "Inbox")
+            .unwrap();
+        assert_eq!(folder.role.as_deref(), Some(roles::INBOX));
     }
 
     #[test]

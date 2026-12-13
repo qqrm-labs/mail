@@ -10,7 +10,7 @@ use time::{OffsetDateTime, PrimitiveDateTime};
 use xml_struct::XmlSerialize;
 
 pub mod response;
-pub use self::response::{ResponseClass, ResponseMessages};
+pub use self::response::{ResponseClass, ResponseCode, ResponseMessages};
 pub mod message_xml;
 pub use self::message_xml::MessageXml;
 

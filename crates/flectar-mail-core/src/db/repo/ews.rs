@@ -81,6 +81,24 @@ pub fn folder_id(conn: &Connection, account_id: i64, folder_id: i64) -> Result<O
     .map_err(Into::into)
 }
 
+/// The local message an EWS item already became, if it was stored before.
+pub fn message_for_item(
+    conn: &Connection,
+    account_id: i64,
+    folder_id: i64,
+    item_id: &str,
+) -> Result<Option<i64>> {
+    let message: Option<Option<i64>> = conn
+        .query_row(
+            "SELECT message_id FROM ews_items
+             WHERE account_id = ?1 AND folder_id = ?2 AND item_id = ?3",
+            params![account_id, folder_id, item_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(message.flatten())
+}
+
 /// The EWS item a local message came from, when it came from Exchange.
 pub fn item_for_message(conn: &Connection, message_id: i64) -> Result<Option<String>> {
     conn.query_row(
@@ -225,6 +243,16 @@ pub fn record_item(
          DO UPDATE SET message_id = excluded.message_id,
                        change_key = excluded.change_key",
         params![account_id, folder_id, item_id, change_key, message_id],
+    )?;
+    Ok(())
+}
+
+/// Forgets the change keys of a message's items, so the next action fetches
+/// the current ones.
+pub fn forget_change_key(conn: &Connection, message_id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE ews_items SET change_key = NULL WHERE message_id = ?1",
+        [message_id],
     )?;
     Ok(())
 }

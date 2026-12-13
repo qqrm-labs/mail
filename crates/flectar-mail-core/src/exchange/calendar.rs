@@ -123,13 +123,14 @@ async fn sync_calendar(
             Ok((calendar.url, sync_token))
         })
         .await?;
-    let incremental = sync_token.is_some();
+    let mut incremental = sync_token.is_some();
     let mut state = sync_token;
     let mut new_events = Vec::new();
     let mut changed = false;
     let mut batches = 0;
+    let mut restarted = false;
     loop {
-        let message = client
+        let message = match client
             .call(SyncFolderItems {
                 item_shape: ItemShape {
                     base_shape: BaseShape::Default,
@@ -147,7 +148,26 @@ async fn sync_calendar(
                 max_changes_returned: CHANGES_PER_REQUEST,
                 sync_scope: None,
             })
-            .await?;
+            .await
+        {
+            Ok(message) => message,
+            // The stored token may have expired on the server: list the
+            // calendar from the start once, as the mail sync does.
+            Err(crate::error::CoreError::Ews(error))
+                if state.is_some() && !restarted && error.contains("ErrorInvalidSyncStateData") =>
+            {
+                db.write(move |conn| {
+                    repo::caldav::set_sync_state(conn, calendar_id, None, None, now_ms())
+                })
+                .await?;
+                state = None;
+                restarted = true;
+                // The listing starts over, so its events are not new ones.
+                incremental = false;
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         let mut added = Vec::new();
         let mut updated = Vec::new();
         let mut removed = Vec::new();

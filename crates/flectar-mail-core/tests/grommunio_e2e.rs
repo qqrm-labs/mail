@@ -71,6 +71,20 @@ impl Probe {
         })
     }
 
+    /// Runs one operation and returns its single success message, failing on
+    /// the server's error.
+    async fn call_checked<Op: Operation>(
+        &self,
+        operation: Op,
+    ) -> <Op::Response as OperationResponse>::Message {
+        let name = <Op as Operation>::NAME;
+        let response = self
+            .call(operation)
+            .await
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        one(response.into_response_messages(), name).unwrap_or_else(|error| panic!("{error}"))
+    }
+
     async fn call<Op: Operation>(&self, operation: Op) -> Result<Op::Response, String> {
         let envelope = Envelope {
             headers: vec![Header::RequestServerVersion {
@@ -98,7 +112,15 @@ impl Probe {
         }
         Envelope::<Op::Response>::from_xml_document(&bytes)
             .map(|envelope| envelope.body)
-            .map_err(|e| e.to_string())
+            .map_err(|error| {
+                // A SOAP fault is the server's refusal, not a parse defect:
+                // say what it refused.
+                let text = String::from_utf8_lossy(&bytes);
+                match fault_string(&text) {
+                    Some(fault) => format!("SOAP fault: {fault}"),
+                    None => error.to_string(),
+                }
+            })
     }
 
     /// The EWS id of a well-known folder.
@@ -334,7 +356,7 @@ impl Probe {
     }
 
     async fn delete(&self, id: &ews::ItemId) {
-        self.call(ews::delete_item::DeleteItem {
+        self.call_checked(ews::delete_item::DeleteItem {
             delete_type: ews::DeleteType::HardDelete,
             send_meeting_cancellations: None,
             affected_task_occurrences: None,
@@ -344,9 +366,16 @@ impl Probe {
                 change_key: id.change_key.clone(),
             }],
         })
-        .await
-        .expect("DeleteItem");
+        .await;
     }
+}
+
+/// The server's fault text, when the body is a SOAP fault.
+fn fault_string(text: &str) -> Option<String> {
+    let rest = &text[text.find("<faultstring")?..];
+    let open = rest.find('>')? + 1;
+    let close = rest[open..].find("</faultstring")?;
+    Some(rest[open..open + close].trim().to_owned())
 }
 
 /// The single success message of a response, or the server's error.
@@ -518,9 +547,9 @@ async fn folders_mail_and_send_round_trip() {
         .expect("UpdateItem with SuppressReadReceipts");
 
     // Send the saved item: the second send of one item is what cannot
-    // deliver twice.
+    // deliver twice, and the server refuses it because the item is gone.
     probe
-        .call(ews::send_item::SendItem {
+        .call_checked(ews::send_item::SendItem {
             save_item_to_folder: true,
             item_ids: vec![BaseItemId::ItemId {
                 id: draft.id.clone(),
@@ -528,8 +557,7 @@ async fn folders_mail_and_send_round_trip() {
             }],
             saved_item_folder_id: None,
         })
-        .await
-        .expect("SendItem");
+        .await;
     let again = probe
         .call(ews::send_item::SendItem {
             save_item_to_folder: true,
@@ -539,8 +567,16 @@ async fn folders_mail_and_send_round_trip() {
             }],
             saved_item_folder_id: None,
         })
-        .await;
-    eprintln!("second send: {again:?}");
+        .await
+        .expect("the second SendItem answers");
+    match again.into_response_messages().into_iter().next() {
+        Some(ResponseClass::Error(error)) => assert_eq!(
+            error.response_code,
+            ews::ResponseCode::ErrorItemNotFound,
+            "the item was already sent"
+        ),
+        other => panic!("the second send must be refused, got {other:?}"),
+    }
 
     // A read-marking of the whole Inbox without receipts. grommunio does not
     // implement this operation, so its refusal is reported, not failed.
@@ -769,29 +805,32 @@ async fn mail_item_lifecycle() {
         .await;
     assert_eq!(message.is_read, Some(true));
 
-    // Move it to the Inbox: the old id leaves Drafts, a new one arrives.
-    probe
-        .call(ews::move_item::MoveItem {
+    // Move it to the Inbox: the server gives the moved item's id back, and
+    // only that item is deleted afterwards.
+    let moved = probe
+        .call_checked(ews::move_item::MoveItem {
             inner: ews::CopyMoveItemData {
                 to_folder_id: folder_ref(&inbox),
                 item_ids: vec![BaseItemId::ItemId {
                     id: draft.id.clone(),
                     change_key: draft.change_key.clone(),
                 }],
-                return_new_item_ids: Some(false),
+                return_new_item_ids: Some(true),
             },
         })
         .await
-        .expect("MoveItem");
+        .items
+        .inner
+        .into_iter()
+        .find_map(|item| item.into_inner_message())
+        .and_then(|message| message.item_id)
+        .expect("the moved item's id");
     let (inbox_batch, _) = probe.item_changes(&inbox, None).await;
-    let moved = inbox_batch
-        .upserted
-        .iter()
-        .find(|id| id.id != draft.id)
-        .cloned();
-    // Without the new ids the server may keep the id; delete what the sync shows.
-    let target = moved.unwrap_or_else(|| draft.clone());
-    probe.delete(&target).await;
+    assert!(
+        inbox_batch.upserted.iter().any(|id| id.id == moved.id),
+        "the moved message is in the Inbox: {inbox_batch:?}"
+    );
+    probe.delete(&moved).await;
 }
 
 #[tokio::test]
@@ -1150,9 +1189,20 @@ async fn find_item_lists_a_folder() {
         .await
         .expect("FindItem");
     let message = one(response.into_response_messages(), "FindItem").unwrap();
+    let found: Vec<String> = message
+        .root_folder
+        .items
+        .inner
+        .into_iter()
+        .filter_map(|item| {
+            item.into_inner_message()
+                .and_then(|message| message.item_id)
+                .map(|id| id.id)
+        })
+        .collect();
     assert!(
-        !message.root_folder.items.inner.is_empty(),
-        "the drafts folder has the draft"
+        found.contains(&draft.id),
+        "the drafts folder lists the draft: {found:?}"
     );
     probe.delete(&draft).await;
 }
@@ -1241,19 +1291,21 @@ async fn user_photo_is_answered() {
         .await
     {
         Ok(response) => match one(response.into_response_messages(), "GetUserPhoto") {
-            Ok(message) => eprintln!(
-                "photo: data={} type={:?}",
-                message.picture_data.is_some(),
-                message.picture_type
-            ),
-            Err(error) => eprintln!("server has no photo for the user: {error}"),
+            Ok(message) => {
+                if let Some(data) = message.picture_data {
+                    assert!(!data.is_empty(), "a photo has data");
+                    assert!(message.picture_type.is_some(), "a photo names its type");
+                }
+            }
+            Err(error) => panic!("GetUserPhoto answered an error: {error}"),
         },
-        Err(error)
-            if error.contains("ErrorInvalidPhoto")
-                || error.contains("Unknown request")
-                || error.contains("missing field `ResponseMessages`") =>
-        {
+        Err(error) if error.contains("ErrorInvalidPhoto") || error.contains("Unknown request") => {
             eprintln!("server has no photo answer for the user: {error}");
+        }
+        // grommunio answers an empty GetUserPhotoResponse; a different
+        // deserialization break is still a failure.
+        Err(error) if error.contains("GetUserPhotoResponse: missing field `ResponseMessages`") => {
+            eprintln!("server answers GetUserPhoto without response messages");
         }
         Err(error) => panic!("GetUserPhoto: {error}"),
     }

@@ -92,6 +92,15 @@ pub fn upsert(
     )
 }
 
+/// Gives a folder its role when it has none yet.
+pub fn set_role(conn: &Connection, id: i64, role: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE folders SET role = ?2, detected_role = ?2 WHERE id = ?1 AND role IS NULL",
+        params![id, role],
+    )?;
+    Ok(())
+}
+
 pub fn upsert_discovered(
     conn: &Connection,
     account_id: i64,
