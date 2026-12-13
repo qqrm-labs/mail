@@ -5,11 +5,12 @@ use crate::accounts::credentials::{self, Slot};
 use crate::db::{Db, repo};
 use crate::error::{CoreError, Result};
 use crate::models::AccountConfig;
+use crate::models::roles;
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use ews::create_item::CreateItem;
 use ews::send_item::SendItem;
-use ews::{BaseItemId, Message, MessageDisposition, MimeContent, RealItem};
+use ews::{BaseFolderId, BaseItemId, Message, MessageDisposition, MimeContent, RealItem};
 
 /// The Exchange draft an earlier try saved for this send.
 pub(crate) struct Draft {
@@ -76,6 +77,22 @@ pub(crate) async fn send(
             draft
         }
     };
+    // The server files the sent copy in the signed-in user's Sent Items by
+    // default; a shared mailbox's copy belongs in its own.
+    let account_id = config.id;
+    let saved_item_folder_id = db
+        .read(move |conn| {
+            let folder = repo::folders::by_role(conn, account_id, roles::SENT)?;
+            match folder {
+                Some(folder) => repo::ews::folder_id(conn, account_id, folder.id),
+                None => Ok(None),
+            }
+        })
+        .await?
+        .map(|id| BaseFolderId::FolderId {
+            id,
+            change_key: None,
+        });
     // From here on the server may take the message, whatever happens to this
     // device: a lost answer must not become a second delivery.
     db.write_durable(move |tx| repo::actions::note_ews_send_attempt(tx, action_id))
@@ -87,7 +104,7 @@ pub(crate) async fn send(
                 id: draft.item_id,
                 change_key: draft.change_key,
             }],
-            saved_item_folder_id: None,
+            saved_item_folder_id,
         })
         .await;
     match sent {
