@@ -22,7 +22,7 @@ async fn read_line<S: tokio::io::AsyncRead + Unpin>(stream: &mut BufReader<S>) -
 
 fn tls_acceptor() -> tokio_rustls::TlsAcceptor {
     let config = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
+        rustls::crypto::aws_lc_rs::default_provider(),
     ))
     .with_safe_default_protocol_versions()
     .unwrap()

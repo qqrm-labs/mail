@@ -54,7 +54,7 @@ fn is_child(case: &str) -> bool {
 /// the account TLS client with `imported` certificates.
 async fn handshake(certificate: &str, imported: &str) -> std::io::Result<()> {
     let config = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
+        rustls::crypto::aws_lc_rs::default_provider(),
     ))
     .with_safe_default_protocol_versions()
     .unwrap()

@@ -28,8 +28,8 @@ pub fn insecure() -> bool {
 /// be enabled through the dependency graph, so name one explicitly.
 fn provider() -> Arc<CryptoProvider> {
     static PROVIDER: LazyLock<Arc<CryptoProvider>> = LazyLock::new(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        Arc::new(rustls::crypto::ring::default_provider())
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        Arc::new(rustls::crypto::aws_lc_rs::default_provider())
     });
     PROVIDER.clone()
 }

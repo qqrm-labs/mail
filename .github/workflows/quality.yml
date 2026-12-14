@@ -241,10 +241,12 @@ jobs:
         run: cargo test -p blitz-dom --lib --locked
       # crates/ews is outside the workspace members, so the workspace-wide
       # fmt, clippy and test steps above never select it.
+      # --manifest-path selects our crate: with it at another version than
+      # the registry one, -p ews can pick the registry copy.
       - name: Test the vendored EWS patches
-        run: cargo test -p ews --locked
+        run: cargo test --manifest-path crates/ews/Cargo.toml
       - name: Lint the vendored EWS patches
-        run: cargo clippy -p ews --all-targets --locked -- -D warnings
+        run: cargo clippy --manifest-path crates/ews/Cargo.toml --all-targets -- -D warnings
       - name: Check the vendored EWS formatting
         run: cargo fmt --manifest-path crates/ews/Cargo.toml -- --check
       - name: Exercise the mobile PDF renderer with bundled PDFium on the host

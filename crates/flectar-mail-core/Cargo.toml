@@ -73,7 +73,7 @@ async-trait = "0.1"
 
 # Exchange Web Services (EWS) accounts: Thunderbird's typed EWS operations
 # and an NTLM client for domain sign-in.
-ews = "0.1"
+ews = "0.2"
 ntlmclient = "0.2"
 
 # Better Mail Sync (issue #39): end-to-end encrypted sync of the app's setup

@@ -2370,7 +2370,7 @@ dependencies = [
 
 [[package]]
 name = "ews"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "ews_proc_macros",
  "quick-xml 0.41.0",

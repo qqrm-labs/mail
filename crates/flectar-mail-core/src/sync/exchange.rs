@@ -1118,6 +1118,7 @@ mod tests {
             child_folder_count: None,
             extended_property: None,
             unread_count: None,
+            distinguished_folder_id: None,
         }
     }
 

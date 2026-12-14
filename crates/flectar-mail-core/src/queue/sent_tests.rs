@@ -77,7 +77,7 @@ impl Server {
         let flags_seen = append_flags.clone();
         let task = tokio::spawn(async move {
             let tls = rustls::ServerConfig::builder_with_provider(Arc::new(
-                rustls::crypto::ring::default_provider(),
+                rustls::crypto::aws_lc_rs::default_provider(),
             ))
             .with_safe_default_protocol_versions()
             .unwrap()

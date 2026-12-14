@@ -27,8 +27,8 @@ pub struct MarkAsJunk {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "PascalCase")]
 pub struct MarkAsJunkResponseMessage {
-    /// Where the item moved, when the server moved it. Some servers answer
-    /// without it even for a successful call.
+    /// From manual testing, it seems like `MovedItemId` might be
+    /// omitted if `MoveItem` is false in the request.
     pub moved_item_id: Option<ItemId>,
 }
 
@@ -92,8 +92,7 @@ mod test {
     }
 
     #[test]
-    fn test_deserialize_mark_as_junk_response_without_moved_item_id() {
-        // Some servers answer a successful call without the element.
+    fn test_deserialize_mark_as_junk_no_move_response() {
         let content = r#"
             <m:MarkAsJunkResponse
                 xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages"
