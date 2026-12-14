@@ -121,14 +121,19 @@ impl ExchangeHttp {
     /// answer stays a lost answer for the caller to classify.
     pub async fn post(&self, body: &[u8]) -> Result<Reply> {
         let request = async {
-            let mut kept = self.connection.lock().await;
-            let mut connection = match kept.take() {
+            // The lock is only held to take the connection and to put it
+            // back: a slow server must not block another request.
+            let kept = {
+                let mut guard = self.connection.lock().await;
+                guard.take()
+            };
+            let mut connection = match kept {
                 Some(connection) => connection,
                 None => self.open().await?,
             };
             let reply = self.post_on(&mut connection, body).await?;
             if !reply.closes_connection() {
-                *kept = Some(connection);
+                *self.connection.lock().await = Some(connection);
             }
             Ok(reply)
         };
@@ -232,7 +237,13 @@ impl ExchangeHttp {
         connection
             .request("POST", path, &self.host_header, &headers, Some(body))
             .await
-            .map_err(request_error)
+            .map_err(|error| match error {
+                ReplyError::TooLarge => CoreError::ResponseTooLarge {
+                    context: "EWS response",
+                    max_bytes: MAX_RESPONSE_BYTES,
+                },
+                ReplyError::Io(error) => CoreError::Network(format!("EWS request: {error}")),
+            })
     }
 
     /// A connection to the endpoint, through the account's proxy.
@@ -427,7 +438,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         host: &str,
         headers: &[(&str, String)],
         body: Option<&[u8]>,
-    ) -> std::io::Result<Reply> {
+    ) -> std::result::Result<Reply, ReplyError> {
         let mut head = format!(
             "{method} {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: {}\r\nAccept-Encoding: identity\r\nConnection: keep-alive\r\n",
             proxy::USER_AGENT
@@ -451,7 +462,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
     }
 
     /// Reads one final reply, taking in any `100 Continue` first.
-    async fn read_reply(&mut self) -> std::io::Result<Reply> {
+    async fn read_reply(&mut self) -> std::result::Result<Reply, ReplyError> {
         loop {
             let head = self.read_head().await?;
             let (status, headers) = parse_head(&head)?;
@@ -482,7 +493,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
     }
 
     /// Reads one reply head, up to the empty line.
-    async fn read_head(&mut self) -> std::io::Result<Vec<u8>> {
+    async fn read_head(&mut self) -> std::result::Result<Vec<u8>, ReplyError> {
         loop {
             if let Some(end) = find(&self.buffer, b"\r\n\r\n") {
                 return Ok(self.buffer.drain(..end + 4).collect());
@@ -502,7 +513,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         &mut self,
         status: u16,
         headers: &[(String, String)],
-    ) -> std::io::Result<(Vec<u8>, bool)> {
+    ) -> std::result::Result<(Vec<u8>, bool), ReplyError> {
         if status == 204 || status == 304 {
             return Ok((Vec::new(), false));
         }
@@ -540,7 +551,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 .parse::<usize>()
                 .map_err(|_| protocol("the reply gives an invalid length"))?;
             if length > MAX_RESPONSE_BYTES {
-                return Err(too_large());
+                return Err(ReplyError::TooLarge);
             }
             return Ok((self.read_exact(length).await?, false));
         }
@@ -549,7 +560,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
     }
 
     /// Reads a body sent in chunks (RFC 9112 section 7.1).
-    async fn read_chunked(&mut self) -> std::io::Result<Vec<u8>> {
+    async fn read_chunked(&mut self) -> std::result::Result<Vec<u8>, ReplyError> {
         let mut body = Vec::new();
         loop {
             let line = self.read_line().await?;
@@ -566,7 +577,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             }
             // The size comes from the server: add it without overflowing.
             if size > MAX_RESPONSE_BYTES.saturating_sub(body.len()) {
-                return Err(too_large());
+                return Err(ReplyError::TooLarge);
             }
             body.extend_from_slice(&self.read_exact(size).await?);
             if self.read_exact(2).await? != b"\r\n" {
@@ -576,7 +587,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
     }
 
     /// Reads one CRLF-terminated line, without the CRLF.
-    async fn read_line(&mut self) -> std::io::Result<String> {
+    async fn read_line(&mut self) -> std::result::Result<String, ReplyError> {
         loop {
             if let Some(end) = find(&self.buffer, b"\r\n") {
                 let line = self.buffer.drain(..end + 2).collect::<Vec<u8>>();
@@ -592,7 +603,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
     }
 
     /// Reads exactly `length` bytes.
-    async fn read_exact(&mut self, length: usize) -> std::io::Result<Vec<u8>> {
+    async fn read_exact(&mut self, length: usize) -> std::result::Result<Vec<u8>, ReplyError> {
         while self.buffer.len() < length {
             if self.fill().await? == 0 {
                 return Err(protocol("the connection closed in a reply body"));
@@ -602,10 +613,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
     }
 
     /// Reads the rest of the connection.
-    async fn read_to_end(&mut self) -> std::io::Result<Vec<u8>> {
+    async fn read_to_end(&mut self) -> std::result::Result<Vec<u8>, ReplyError> {
         loop {
             if self.buffer.len() > MAX_RESPONSE_BYTES {
-                return Err(too_large());
+                return Err(ReplyError::TooLarge);
             }
             if self.fill().await? == 0 {
                 return Ok(std::mem::take(&mut self.buffer));
@@ -614,7 +625,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
     }
 
     /// Reads more bytes into the buffer; returns how many, 0 at the end.
-    async fn fill(&mut self) -> std::io::Result<usize> {
+    async fn fill(&mut self) -> std::result::Result<usize, ReplyError> {
         let mut chunk = [0u8; 8192];
         let read = self.stream.read(&mut chunk).await?;
         self.buffer.extend_from_slice(&chunk[..read]);
@@ -630,7 +641,7 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 /// The status and headers of a reply head.
-fn parse_head(head: &[u8]) -> std::io::Result<(u16, Vec<(String, String)>)> {
+fn parse_head(head: &[u8]) -> std::result::Result<(u16, Vec<(String, String)>), ReplyError> {
     let text = String::from_utf8_lossy(head);
     let mut lines = text.split("\r\n");
     let status_line = lines.next().unwrap_or_default();
@@ -665,38 +676,21 @@ fn parse_head(head: &[u8]) -> std::io::Result<(u16, Vec<(String, String)>)> {
     Ok((status, headers))
 }
 
-fn protocol(message: &str) -> std::io::Error {
-    std::io::Error::new(std::io::ErrorKind::InvalidData, message)
+/// Why one HTTP exchange failed: the connection, or a reply over the limit.
+#[derive(Debug, thiserror::Error)]
+enum ReplyError {
+    #[error("{0}")]
+    Io(#[from] std::io::Error),
+    #[error("the reply is too large")]
+    TooLarge,
 }
 
-/// A reply larger than the client accepts, raised as an I/O error by the
-/// reader and mapped back to its typed error.
-#[derive(Debug)]
-struct TooLarge;
-
-impl std::fmt::Display for TooLarge {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("the reply is too large")
-    }
-}
-
-impl std::error::Error for TooLarge {}
-
-fn too_large() -> std::io::Error {
-    std::io::Error::other(TooLarge)
-}
-
-/// The app error of a failed HTTP exchange, keeping a too-large reply
-/// distinguishable from an ordinary network failure.
-fn request_error(error: std::io::Error) -> CoreError {
-    if error.get_ref().is_some_and(|inner| inner.is::<TooLarge>()) {
-        CoreError::ResponseTooLarge {
-            context: "EWS response",
-            max_bytes: MAX_RESPONSE_BYTES,
-        }
-    } else {
-        CoreError::Network(format!("EWS request: {error}"))
-    }
+/// A malformed reply.
+fn protocol(message: &str) -> ReplyError {
+    ReplyError::Io(std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        message,
+    ))
 }
 
 #[cfg(test)]
@@ -882,7 +876,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_open_reply_keeps_the_connection() {
-        let (port, _) = serve(vec![unauthorized(), ok("one")]).await;
+        let (port, seen) = serve(vec![unauthorized(), ok("one"), ok("two")]).await;
         let client = client(port);
         *client.connection.lock().await = Some(Connection::new(Box::new(
             TcpStream::connect(("127.0.0.1", port)).await.unwrap(),
@@ -893,6 +887,13 @@ mod tests {
             client.connection.lock().await.is_some(),
             "the signed-in connection is kept"
         );
+        // The second request goes over the kept connection, with no second
+        // handshake.
+        let reply = client.post(b"<Envelope/>").await.unwrap();
+        assert_eq!(reply.body, b"two");
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert!(!requests[2].contains("Authorization:"), "{}", requests[2]);
     }
 
     #[tokio::test]
