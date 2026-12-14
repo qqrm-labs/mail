@@ -705,108 +705,12 @@ jobs:
           python scripts/test-clean-exit.py target/package/windows/flectar-mail.exe --gdi
           if ($LASTEXITCODE -ne 0) { throw "The packaged app did not exit cleanly with GDI" }
 
-      - name: Install pinned Inno Setup compiler
-        shell: pwsh
-        run: |
-          $installer = Join-Path $env:RUNNER_TEMP 'innosetup.exe'
-          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_5_4/innosetup-6.5.4.exe' -OutFile $installer
-          $expected = 'fa73bf47a4da250d185d07561c2bfda387e5e20db77e4570004cf6a133cc10b1'
-          if ((Get-FileHash $installer -Algorithm SHA256).Hash -ne $expected) { throw 'Inno Setup checksum mismatch' }
-          $process = Start-Process $installer -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-' -Wait -PassThru
-          if ($process.ExitCode -ne 0) { throw "Inno Setup install failed: $($process.ExitCode)" }
-
-      - name: Build per-user Windows installer
-        shell: pwsh
-        env:
-          APP_VERSION: ${{ needs.metadata.outputs.version }}
-          NATIVE_VERSION: ${{ needs.metadata.outputs.native_version }}
-          ARCH: ${{ matrix.arch }}
-        run: |
-          $compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $compiler)) { throw "Inno Setup 6 is missing from the runner" }
-          & $compiler "/DAppVersion=$env:APP_VERSION" "/DNativeVersion=$env:NATIVE_VERSION" "/DArch=$env:ARCH" platform/windows/installer.iss
-          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
-
-      - name: Verify unattended installation and uninstall
-        shell: pwsh
-        env:
-          ARCH: ${{ matrix.arch }}
-        run: |
-          $destination = Join-Path $env:RUNNER_TEMP 'Flectar Mail install test'
-          $installer = (Resolve-Path "target/flectar-mail-windows-$env:ARCH-setup.exe").Path
-          $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$destination`"")
-          $process = Start-Process $installer -ArgumentList $arguments -Wait -PassThru
-          if ($process.ExitCode -ne 0) { throw "Installation failed: $($process.ExitCode)" }
-          if (-not (Test-Path "$destination/flectar-mail.exe")) { throw 'Installed executable is missing' }
-          $process = Start-Process "$destination/unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
-          if ($process.ExitCode -ne 0) { throw "Uninstall failed: $($process.ExitCode)" }
-          if (Test-Path "$destination/flectar-mail.exe") { throw 'Uninstall left the executable behind' }
-
-      - name: Build Microsoft Store package
-        shell: pwsh
-        env:
-          ARCH: ${{ matrix.arch }}
-          MSIX_VERSION: ${{ needs.metadata.outputs.msix_version }}
-        run: |
-          python scripts/build-msix.py pack --arch $env:ARCH --version $env:MSIX_VERSION target/package/windows "target/msix/flectar-mail-$env:ARCH.msix"
-          if ($LASTEXITCODE -ne 0) { throw "Store packaging failed" }
-
-      - name: Install, start and remove the Store package
-        shell: pwsh
-        env:
-          ARCH: ${{ matrix.arch }}
-        run: |
-          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-msix.ps1 -Package "target/msix/flectar-mail-$env:ARCH.msix"
-          if ($LASTEXITCODE -ne 0) { throw "Store package test failed" }
-
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: msix-${{ matrix.arch }}
-          path: target/msix/flectar-mail-${{ matrix.arch }}.msix
-          if-no-files-found: error
-
+      # One artifact: the packaged application and its zip. The Inno Setup
+      # installer and the Store package are not built on the fork.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: flectar-mail-windows-${{ matrix.arch }}
-          path: |
-            target/flectar-mail-windows-${{ matrix.arch }}.zip
-            target/flectar-mail-windows-${{ matrix.arch }}-setup.exe
-          if-no-files-found: error
-
-  microsoft-store:
-    needs: [metadata, windows]
-    name: Microsoft Store bundle
-    runs-on: windows-2025
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          pattern: msix-*
-          path: target/msix
-          merge-multiple: true
-
-      # Partner Center takes this one file and serves each device its architecture.
-      - name: Bundle the Store packages
-        shell: pwsh
-        env:
-          APP_VERSION: ${{ needs.metadata.outputs.version }}
-          MSIX_VERSION: ${{ needs.metadata.outputs.msix_version }}
-        run: |
-          python scripts/build-msix.py bundle --version $env:MSIX_VERSION "target/flectar-mail-$env:APP_VERSION.msixbundle" target/msix/flectar-mail-x64.msix target/msix/flectar-mail-arm64.msix
-          if ($LASTEXITCODE -ne 0) { throw "Store bundling failed" }
-
-      - name: Install, start and remove the Store bundle
-        shell: pwsh
-        env:
-          APP_VERSION: ${{ needs.metadata.outputs.version }}
-        run: |
-          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-msix.ps1 -Package "target/flectar-mail-$env:APP_VERSION.msixbundle"
-          if ($LASTEXITCODE -ne 0) { throw "Store bundle test failed" }
-
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: microsoft-store-package
-          path: target/flectar-mail-${{ needs.metadata.outputs.version }}.msixbundle
+          path: target/flectar-mail-windows-${{ matrix.arch }}.zip
           if-no-files-found: error
 
   macos:
@@ -1044,10 +948,9 @@ jobs:
       needs.rpm-release.result == 'success' && needs.rpm-test.result == 'success' &&
       needs.flatpak.result == 'success' && needs.flathub.result == 'success' &&
       needs.windows.result == 'success' &&
-      needs.microsoft-store.result == 'success' &&
       needs.macos.result == 'success' && needs.android.result == 'success' &&
       needs.ios.result == 'success'
-    needs: [metadata, quality, linux, rpm, rpm-release, rpm-test, flatpak, flathub, windows, microsoft-store, macos, android, ios]
+    needs: [metadata, quality, linux, rpm, rpm-release, rpm-test, flatpak, flathub, windows, macos, android, ios]
     runs-on: ubuntu-24.04
     permissions:
       actions: read
