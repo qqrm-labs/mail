@@ -55,7 +55,10 @@ autobins = false
 path = "src/lib.rs"
 
 [[bin]]
-name = "better-mail"
+# The executable keeps upstream's name: the workflow, the installer, the
+# Store package and the release tests all name flectar-mail.exe. The product
+# shown to the user is Better Mail.
+name = "flectar-mail"
 path = "src/desktop.rs"
 
 [features]
