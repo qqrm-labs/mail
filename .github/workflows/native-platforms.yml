@@ -166,7 +166,7 @@ jobs:
           # Every pull request can restore caches saved on main. Caches saved by
           # pull requests or tags only serve those, and they push main's out of
           # the 10 GB cache limit.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/developer' }}
 
       - name: Validate desktop metadata
         run: |
@@ -299,7 +299,7 @@ jobs:
         with:
           cache-on-failure: true
           key: native-fedora-43-rpm-${{ matrix.arch }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/developer' }}
       - name: Make room for the release build
         # The app crate's release build peaks near all the memory a hosted
         # runner has; see scripts/ci-swap.sh.
@@ -634,7 +634,7 @@ jobs:
         with:
           cache-on-failure: true
           key: native-windows-${{ matrix.arch }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/developer' }}
 
       - name: Put Clang on the path
         if: matrix.arch == 'arm64'
@@ -836,7 +836,7 @@ jobs:
         with:
           cache-on-failure: true
           key: native-macos-${{ matrix.architecture }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/developer' }}
 
       - name: Build release application
         env:
@@ -1006,7 +1006,7 @@ jobs:
         with:
           cache-on-failure: true
           key: native-ios-arm64
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/developer' }}
 
       - name: Install pinned Xcode project generator
         run: |
