@@ -1522,9 +1522,7 @@ for name in ("FlectarMail", "Frameworks/PDFium.framework/PDFium"):
                 "flectar-mail-flatpak-x64/flectar-mail.flatpak",
                 "flectar-mail-flatpak-arm64/flectar-mail.flatpak",
                 "flectar-mail-windows-x64/flectar-mail-windows-x64.zip",
-                "flectar-mail-windows-x64/flectar-mail-windows-x64-setup.exe",
                 "flectar-mail-windows-arm64/flectar-mail-windows-arm64.zip",
-                "flectar-mail-windows-arm64/flectar-mail-windows-arm64-setup.exe",
                 "flectar-mail-macos-arm64/flectar-mail-macos-arm64.zip",
                 "flectar-mail-macos-arm64/flectar-mail-macos-arm64.dmg",
                 "flectar-mail-macos-x64/flectar-mail-macos-x64.zip",
@@ -1541,7 +1539,7 @@ for name in ("FlectarMail", "Frameworks/PDFium.framework/PDFium"):
             (source / "flectar-mail-linux-x64/startup-benchmark/benchmark.json").write_text("{}")
             dist = root / "dist"
             prepare(source, dist, "0.1.0-beta.1", "flectar/mail", "2026-11-20T10:00:00Z")
-            self.assertEqual(len(list(dist.iterdir())), 20)
+            self.assertEqual(len(list(dist.iterdir())), 18)
             self.assertTrue((dist / "flectar-mail-0.1.0-beta.1-android-arm64.apk").is_file())
             self.assertEqual((dist / ios_release.ipa_name("0.1.0-beta.1")).read_bytes(), ipa.read_bytes())
             # The AltStore source describes the staged IPA and is checksummed
@@ -1559,8 +1557,7 @@ for name in ("FlectarMail", "Frameworks/PDFium.framework/PDFium"):
                 ("flectar-mail-0.1.0-beta.1-linux-arm64.rpm", names[5]),
                 ("flectar-mail-0.1.0-beta.1-linux-x64.flatpak", names[6]),
                 ("flectar-mail-0.1.0-beta.1-linux-arm64.flatpak", names[7]),
-                ("flectar-mail-0.1.0-beta.1-windows-arm64.zip", names[10]),
-                ("flectar-mail-0.1.0-beta.1-windows-arm64-setup.exe", names[11]),
+                ("flectar-mail-0.1.0-beta.1-windows-arm64.zip", names[9]),
             ):
                 self.assertEqual((dist / download).read_bytes(), name.encode())
             for path in dist.iterdir():
@@ -1606,7 +1603,7 @@ for name in ("FlectarMail", "Frameworks/PDFium.framework/PDFium"):
             self.write_ios_ipa(source / "flectar-mail-ios-arm64/flectar-mail-ios-arm64.ipa", "0.1.0")
             stable_dist = root / "stable"
             prepare(source, stable_dist, "0.1.0", "flectar/mail", "2026-11-20T10:00:00Z")
-            self.assertEqual(len(list(stable_dist.iterdir())), 20)
+            self.assertEqual(len(list(stable_dist.iterdir())), 18)
             self.assertTrue((stable_dist / "flectar-mail-0.1.0-linux-x64.deb").is_file())
             self.assertTrue((stable_dist / "flectar-mail-0.1.0-linux-arm64.deb").is_file())
             self.assertTrue((stable_dist / "flectar-mail-0.1.0-android-arm64.apk").is_file())
