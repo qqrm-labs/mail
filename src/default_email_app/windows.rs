@@ -37,14 +37,14 @@ struct Registration {
 
 /// What platform/windows/installer.iss writes for an installed copy.
 const INSTALLED: Registration = Registration {
-    name: "Better Mail",
+    name: "Flectar Mail",
     prog_id: "FlectarMail.Url.mailto",
 };
 
 /// A portable copy registers under names of its own, so it never replaces
 /// or removes the installed copy's registration.
 const PORTABLE: Registration = Registration {
-    name: "Better Mail (Portable)",
+    name: "Flectar Mail (Portable)",
     prog_id: "FlectarMail.Portable.Url.mailto",
 };
 
