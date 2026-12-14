@@ -1,8 +1,7 @@
-diff --git a/crates/jmap-client/src/blob/download.rs b/crates/jmap-client/src/blob/download.rs
-index 8ce94e7..f008427 100644
---- a/crates/jmap-client/src/blob/download.rs
-+++ b/crates/jmap-client/src/blob/download.rs
-@@ -13,11 +13,6 @@ use reqwest::header::CONTENT_TYPE;
+diff -ruN a/crates/jmap-client/src/blob/download.rs b/crates/jmap-client/src/blob/download.rs
+--- a/crates/jmap-client/src/blob/download.rs	2026-12-14 16:42:29.354578109 +0300
++++ b/crates/jmap-client/src/blob/download.rs	2026-12-14 16:42:29.358163549 +0300
+@@ -13,11 +13,6 @@
  
  use crate::{client::Client, core::session::URLPart};
  
@@ -14,7 +13,7 @@ index 8ce94e7..f008427 100644
  impl Client {
      #[maybe_async::maybe_async]
      pub async fn download(&self, blob_id: &str) -> crate::Result<Vec<u8>> {
-@@ -52,7 +47,7 @@ impl Client {
+@@ -52,7 +47,7 @@
          headers.remove(CONTENT_TYPE);
  
          Client::handle_error(
@@ -23,11 +22,10 @@ index 8ce94e7..f008427 100644
                  .timeout(self.timeout())
                  .danger_accept_invalid_certs(self.accept_invalid_certs)
                  .redirect(self.redirect_policy())
-diff --git a/crates/jmap-client/src/blob/upload.rs b/crates/jmap-client/src/blob/upload.rs
-index 06cf1ed..9d9e9ad 100644
---- a/crates/jmap-client/src/blob/upload.rs
-+++ b/crates/jmap-client/src/blob/upload.rs
-@@ -14,11 +14,6 @@ use serde::Deserialize;
+diff -ruN a/crates/jmap-client/src/blob/upload.rs b/crates/jmap-client/src/blob/upload.rs
+--- a/crates/jmap-client/src/blob/upload.rs	2026-12-14 16:42:29.354608243 +0300
++++ b/crates/jmap-client/src/blob/upload.rs	2026-12-14 16:42:29.358216690 +0300
+@@ -14,11 +14,6 @@
  
  use crate::{client::Client, core::session::URLPart};
  
@@ -39,7 +37,7 @@ index 06cf1ed..9d9e9ad 100644
  #[derive(Debug, Deserialize)]
  pub struct UploadResponse {
      #[serde(rename = "accountId")]
-@@ -61,7 +56,7 @@ impl Client {
+@@ -61,7 +56,7 @@
  
          serde_json::from_slice::<UploadResponse>(
              &Client::handle_error(
@@ -48,13 +46,12 @@ index 06cf1ed..9d9e9ad 100644
                      .timeout(self.timeout())
                      .danger_accept_invalid_certs(self.accept_invalid_certs)
                      .redirect(self.redirect_policy())
-diff --git a/crates/jmap-client/src/client.rs b/crates/jmap-client/src/client.rs
-index c63b373..91f3bc9 100644
---- a/crates/jmap-client/src/client.rs
-+++ b/crates/jmap-client/src/client.rs
-@@ -21,13 +21,13 @@ use crate::{
+diff -ruN a/crates/jmap-client/src/client.rs b/crates/jmap-client/src/client.rs
+--- a/crates/jmap-client/src/client.rs	2026-12-14 16:42:29.354621227 +0300
++++ b/crates/jmap-client/src/client.rs	2026-12-14 16:42:29.358228619 +0300
+@@ -21,13 +21,13 @@
  use ahash::AHashSet;
- use base64::{engine::general_purpose, Engine};
+ use encodify::base64;
  #[cfg(feature = "blocking")]
 -use reqwest::blocking::{Client as HttpClient, Response};
 +use reqwest::blocking::{Client as HttpClient, ClientBuilder as HttpClientBuilder, Response};
@@ -68,31 +65,34 @@ index c63b373..91f3bc9 100644
  use serde::de::DeserializeOwned;
  use std::{
      net::IpAddr,
-@@ -63,6 +63,7 @@ pub struct Client {
+@@ -63,6 +63,8 @@
      default_account_id: String,
      timeout: Duration,
      pub(crate) accept_invalid_certs: bool,
 +    proxy: Option<reqwest::Proxy>,
++    tls: TlsConfig,
  
      #[cfg(feature = "websockets")]
      pub(crate) authorization: String,
-@@ -76,6 +77,7 @@ pub struct ClientBuilder {
+@@ -76,6 +78,8 @@
      forwarded_for: Option<String>,
      accept_invalid_certs: bool,
      timeout: Duration,
 +    proxy: Option<reqwest::Proxy>,
++    tls: TlsConfig,
  }
  
  impl Default for ClientBuilder {
-@@ -95,6 +97,7 @@ impl ClientBuilder {
+@@ -95,6 +99,8 @@
              timeout: Duration::from_millis(DEFAULT_TIMEOUT_MS),
              forwarded_for: None,
              accept_invalid_certs: false,
 +            proxy: None,
++            tls: TlsConfig::default(),
          }
      }
  
-@@ -179,6 +182,13 @@ impl ClientBuilder {
+@@ -179,6 +185,22 @@
          self
      }
  
@@ -103,39 +103,50 @@ index c63b373..91f3bc9 100644
 +        self
 +    }
 +
++    /// Make every TLS connection with this configuration, which replaces the
++    /// one reqwest would build. Its certificate verifier decides which
++    /// servers are trusted, so `accept_invalid_certs` has no effect then.
++    #[cfg(feature = "rustls")]
++    pub fn tls_config(mut self, config: rustls::ClientConfig) -> Self {
++        self.tls = Some(config);
++        self
++    }
++
      /// Connects to the JMAP API Session URL.
      ///
      /// Setting up [Credentials](struct.ClientBuilder.html#method.credentials) must be done before calling this function.
-@@ -210,7 +220,7 @@ impl ClientBuilder {
+@@ -210,7 +232,7 @@
          let session_url = format!("{}/.well-known/jmap", url);
          let session: Session = serde_json::from_slice(
              &Client::handle_error(
 -                HttpClient::builder()
-+                with_proxy(HttpClient::builder(), &self.proxy)
++                with_tls(with_proxy(http_client_builder(), &self.proxy), &self.tls)
                      .timeout(self.timeout)
                      .danger_accept_invalid_certs(self.accept_invalid_certs)
                      .redirect(redirect::Policy::custom(move |attempt| {
-@@ -259,6 +269,7 @@ impl ClientBuilder {
+@@ -259,6 +281,8 @@
              session_url,
              session_updated: true.into(),
              accept_invalid_certs: self.accept_invalid_certs,
 +            proxy: self.proxy,
++            tls: self.tls,
              trusted_hosts,
              #[cfg(feature = "websockets")]
              authorization,
-@@ -306,6 +317,11 @@ impl Client {
+@@ -306,6 +330,12 @@
          &self.headers
      }
  
-+    /// A builder for an HTTP client of this JMAP client, with its proxy.
++    /// A builder for an HTTP client of this JMAP client, with its proxy and
++    /// TLS configuration.
 +    pub(crate) fn http_builder(&self) -> HttpClientBuilder {
-+        with_proxy(HttpClient::builder(), &self.proxy)
++        with_tls(with_proxy(http_client_builder(), &self.proxy), &self.tls)
 +    }
 +
      pub(crate) fn redirect_policy(&self) -> redirect::Policy {
          let trusted_hosts = self.trusted_hosts.clone();
          redirect::Policy::custom(move |attempt| {
-@@ -334,7 +350,7 @@ impl Client {
+@@ -334,7 +364,7 @@
      {
          let response: response::Response<R> = serde_json::from_slice(
              &Client::handle_error(
@@ -144,7 +155,7 @@ index c63b373..91f3bc9 100644
                      .redirect(self.redirect_policy())
                      .danger_accept_invalid_certs(self.accept_invalid_certs)
                      .timeout(self.timeout)
-@@ -361,7 +377,7 @@ impl Client {
+@@ -361,7 +391,7 @@
      pub async fn refresh_session(&self) -> crate::Result<()> {
          let session: Session = serde_json::from_slice(
              &Client::handle_error(
@@ -153,10 +164,16 @@ index c63b373..91f3bc9 100644
                      .timeout(Duration::from_millis(DEFAULT_TIMEOUT_MS))
                      .danger_accept_invalid_certs(self.accept_invalid_certs)
                      .redirect(self.redirect_policy())
-@@ -462,6 +478,13 @@ impl From<(String, String)> for Credentials {
+@@ -462,6 +492,38 @@
      }
  }
  
++/// A new HTTP client builder. Responses come uncompressed, since some are
++/// read whole and a compressed one could grow without bound.
++fn http_client_builder() -> HttpClientBuilder {
++    HttpClient::builder().no_gzip()
++}
++
 +fn with_proxy(builder: HttpClientBuilder, proxy: &Option<reqwest::Proxy>) -> HttpClientBuilder {
 +    match proxy {
 +        Some(proxy) => builder.proxy(proxy.clone()),
@@ -164,14 +181,70 @@ index c63b373..91f3bc9 100644
 +    }
 +}
 +
++/// The TLS configuration a caller chose, which needs rustls.
++#[cfg(feature = "rustls")]
++type TlsConfig = Option<rustls::ClientConfig>;
++#[cfg(not(feature = "rustls"))]
++type TlsConfig = ();
++
++#[cfg(feature = "rustls")]
++fn with_tls(builder: HttpClientBuilder, tls: &TlsConfig) -> HttpClientBuilder {
++    match tls {
++        Some(tls) => builder.tls_backend_preconfigured(tls.clone()),
++        None => builder,
++    }
++}
++
++#[cfg(not(feature = "rustls"))]
++fn with_tls(builder: HttpClientBuilder, _tls: &TlsConfig) -> HttpClientBuilder {
++    builder
++}
++
  #[cfg(test)]
  mod tests {
      use crate::core::response::{Response, TaggedMethodResponse};
-diff --git a/crates/jmap-client/src/event_source/stream.rs b/crates/jmap-client/src/event_source/stream.rs
-index 96bd8af..8e3ca9c 100644
---- a/crates/jmap-client/src/event_source/stream.rs
-+++ b/crates/jmap-client/src/event_source/stream.rs
-@@ -73,7 +73,7 @@ impl Client {
+diff -ruN a/crates/jmap-client/src/email/mod.rs b/crates/jmap-client/src/email/mod.rs
+--- a/crates/jmap-client/src/email/mod.rs	2026-12-14 16:42:29.355068717 +0300
++++ b/crates/jmap-client/src/email/mod.rs	2026-12-14 16:42:29.359443055 +0300
+@@ -187,10 +187,12 @@
+     #[serde(skip_serializing_if = "std::collections::HashMap::is_empty")]
+     headers: AHashMap<Header, Option<HeaderValue>>,
+ 
++    /// `mailboxIds/…` and `keywords/…` paths: true adds the key, and `None`
++    /// is the null that removes it (RFC 8620, section 5.3).
+     #[serde(flatten)]
+     #[serde(skip_deserializing)]
+     #[serde(skip_serializing_if = "Option::is_none")]
+-    patch: Option<AHashMap<String, bool>>,
++    patch: Option<AHashMap<String, Option<bool>>>,
+ }
+ 
+ #[derive(Debug, Clone, Serialize, Deserialize)]
+diff -ruN a/crates/jmap-client/src/email/set.rs b/crates/jmap-client/src/email/set.rs
+--- a/crates/jmap-client/src/email/set.rs	2026-12-14 16:42:29.355125240 +0300
++++ b/crates/jmap-client/src/email/set.rs	2026-12-14 16:42:29.359518421 +0300
+@@ -43,7 +43,7 @@
+         self.mailbox_ids = None;
+         self.patch
+             .get_or_insert_with(AHashMap::new)
+-            .insert(format!("mailboxIds/{}", mailbox_id), set);
++            .insert(format!("mailboxIds/{}", mailbox_id), set.then_some(true));
+         self
+     }
+ 
+@@ -60,7 +60,7 @@
+         self.keywords = None;
+         self.patch
+             .get_or_insert_with(AHashMap::new)
+-            .insert(format!("keywords/{}", keyword), set);
++            .insert(format!("keywords/{}", keyword), set.then_some(true));
+         self
+     }
+ 
+diff -ruN a/crates/jmap-client/src/event_source/stream.rs b/crates/jmap-client/src/event_source/stream.rs
+--- a/crates/jmap-client/src/event_source/stream.rs	2026-12-14 16:42:29.355384728 +0300
++++ b/crates/jmap-client/src/event_source/stream.rs	2026-12-14 16:42:29.359782867 +0300
+@@ -73,7 +73,7 @@
          }
  
          let mut stream = Client::handle_error(

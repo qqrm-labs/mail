@@ -1,9 +1,9 @@
 # A proxy, TLS settings, uncompressed responses and null removals for jmap-client
 
 Better Mail sends its JMAP requests through its own HTTP client, which goes
-through the proxy chosen in Settings (Mail #250). jmap-client 0.4.2 builds a
-new HTTP client for every request it sends itself and has no way to give them
-a proxy. Better Mail relies on it for two requests, the session request when
+through the proxy chosen in Settings (Mail #250). jmap-client builds a new
+HTTP client for every request it sends itself and has no way to give them a
+proxy. Better Mail relies on it for two requests, the session request when
 an account connects and the event source that pushes new mail, so both would
 connect straight to the server, past the proxy.
 
@@ -29,19 +29,25 @@ false.
 
 ## Sources and adaptation
 
-`crates/jmap-client` is the published 0.4.2 archive, revision
-`aaed913153c4eb1b9a47a0a65311d4203b147109`, plus four patches, which are ours.
-`0001-proxy.patch` adds `ClientBuilder::proxy`, keeps the proxy in the
-`Client`, and gives it to every HTTP client the crate builds: the session
-request, `send`, `refresh_session`, blob upload and download, and the event
-source. `0002-tls.patch` adds `ClientBuilder::tls_config` the same way, for a
-rustls configuration reqwest then uses as it is, when the crate is built with
-rustls. Without them, the requests are built as before. `0003-no-gzip.patch`
-makes every HTTP client the crate builds take responses as the server sends
-them, with reqwest's `no_gzip`, which works whether the gzip feature is on or
-not. `0004-null-removals.patch` sends null for a keyword or mailbox the
-patch removes, and true, as before, for one it adds. The latest release,
-0.4.5, still needs all four.
+`crates/jmap-client` is the published 0.4.5 archive, revision
+`60874d8636ad35829304aae75b10b2a9f1daaeac`, plus one patch, which is ours.
+(0.4.2 was the base before; the patch was merged onto 0.4.5 three-way, and
+the series, four patches then, is one file now.) `0001-better-mail.patch`
+carries four changes:
+
+- the proxy: `ClientBuilder::proxy`, kept in the `Client` and given to every
+  HTTP client the crate builds (the session request, `send`,
+  `refresh_session`, blob upload and download, and the event source);
+- `ClientBuilder::tls_config`, the same way, for a rustls configuration
+  reqwest then uses as it is when the crate is built with rustls;
+- no compression: every HTTP client takes responses as the server sends
+  them, with reqwest's `no_gzip`, which works whether the gzip feature is on
+  or not;
+- null removals: `Email/set` sends null for a keyword or mailbox the update
+  removes, and true, as before, for one it adds.
+
+Without the first three, the requests are built as upstream does. All four
+are still needed on 0.4.5.
 
 The standalone lockfile is omitted, and the application lockfiles resolve the
 patched crate.

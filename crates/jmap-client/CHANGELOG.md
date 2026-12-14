@@ -1,3 +1,15 @@
+jmap-client 0.4.5 (2026-11-29)
+================================
+- Parse the RFC 9661 `invalidSieve` SetError type.
+
+jmap-client 0.4.4 (2026-11-23)
+================================
+- Parse the RFC 9661 `sieveIsActive` SetError type.
+
+jmap-client 0.4.3
+================================
+- Replace `base64` with `encodify`.
+
 jmap-client 0.4.2
 ================================
 - JMAP compliance fixes. 

@@ -12,7 +12,7 @@
 [package]
 edition = "2021"
 name = "jmap-client"
-version = "0.4.2"
+version = "0.4.5"
 authors = ["Stalwart Labs LLC <hello@stalw.art>"]
 build = false
 autolib = false
@@ -92,12 +92,12 @@ features = ["serde"]
 version = "0.3"
 optional = true
 
-[dependencies.base64]
-version = "0.22"
-
 [dependencies.chrono]
 version = "0.4"
 features = ["serde"]
+
+[dependencies.encodify]
+version = "1.0"
 
 [dependencies.futures-util]
 version = "0.3"
