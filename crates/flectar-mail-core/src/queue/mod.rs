@@ -885,7 +885,7 @@ async fn read_receipt_on_imap(
 }
 
 /// Send the read receipt `action` agreed to, by SMTP.
-async fn send_read_receipt(
+pub(crate) async fn send_read_receipt(
     ctx: &SyncCtx,
     config: &AccountConfig,
     action: &repo::actions::PendingAction,
@@ -1559,9 +1559,18 @@ async fn send_action(
 
     // Exchange accounts submit through their EWS endpoint instead of SMTP.
     if config.mail_protocol == MailProtocol::Ews {
-        let password =
-            crate::exchange::send::password(ctx.credentials.clone(), config.id).await?;
-        crate::exchange::send::send(config, &password, &raw).await?;
+        let password = crate::exchange::send::password(ctx.credentials.clone(), config.id).await?;
+        // A draft an earlier try saved is sent again, not saved anew.
+        let draft =
+            action.payload["ewsDraftId"]
+                .as_str()
+                .map(|item_id| crate::exchange::send::Draft {
+                    item_id: item_id.to_owned(),
+                    change_key: action.payload["ewsDraftChangeKey"]
+                        .as_str()
+                        .map(str::to_owned),
+                });
+        crate::exchange::send::send(config, &password, &raw, draft, &ctx.db, action.id).await?;
         tracing::info!(account_id = config.id, "exchange send: accepted by server");
         let sender_email = from.clone();
         // Best effort: after an accepted submission, failing here must not

@@ -10,22 +10,19 @@ export component Avatar inherits Rectangle {
     in property <length> size: 40px;
     in property <color> background-color: #f1f1ef;
     in property <color> foreground-color: #4b4c49;
-    // The palette slot, 0 to 5, of a person or account without a photo,
-    // from their address (src/avatar_tone.rs), so they keep one color in
-    // every view. -1 draws `background-color` instead.
+    // The hue, 0 to 359, of a person or account without a photo, from their
+    // address (src/avatar_tone.rs), so they keep one color in every view.
+    // -1 draws `background-color` instead.
     in property <int> color-tone: -1;
     in property <color> avatar-border-color: transparent;
     in property <length> avatar-border-width: 0px;
     in property <ImageFit> image-fit: cover;
-    // Six gradients, a lighter hue at the top left deepening to the bottom
-    // right. White initials pass 4.5:1 from 30% of the way on, in both
-    // themes.
-    private property <brush> tone-background: root.color-tone == 0 ? @linear-gradient(135deg, #3b82f6 0%, #4338ca 100%)
-        : root.color-tone == 1 ? @linear-gradient(135deg, #8b5cf6 0%, #a21caf 100%)
-        : root.color-tone == 2 ? @linear-gradient(135deg, #e1540c 0%, #be123c 100%)
-        : root.color-tone == 3 ? @linear-gradient(135deg, #e74796 0%, #9d174d 100%)
-        : root.color-tone == 4 ? @linear-gradient(135deg, #c86d06 0%, #b91c1c 100%)
-        : @linear-gradient(135deg, #058e64 0%, #0f766e 100%);
+    // Two stops of the same hue, a lighter one at the top left deepening to
+    // the bottom right. White initials keep at least 4.7:1 against every hue:
+    // the lighter stop is the worst case.
+    private property <brush> tone-background: root.color-tone >= 0
+        ? @linear-gradient(135deg, oklch(0.52, 0.14, root.color-tone) 0%, oklch(0.40, 0.14, root.color-tone + 26) 100%)
+        : transparent;
     private property <color> tone-foreground: #ffffff;
     // Initials keep at least the caption size, but shrink to fit the circle
     // where the platform font makes them wider than a small avatar.

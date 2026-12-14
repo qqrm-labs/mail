@@ -35,6 +35,13 @@ pub struct UpdateItem {
     #[xml_struct(attribute)]
     pub conflict_resolution: Option<ConflictResolution>,
 
+    /// Whether the server suppresses the read receipts the update would
+    /// otherwise send.
+    ///
+    /// See <https://learn.microsoft.com/en-us/exchange/client-developer/web-service-reference/updateitem#suppressreadreceipts-attribute>
+    #[xml_struct(attribute)]
+    pub suppress_read_receipts: Option<bool>,
+
     /// A list of items and their corresponding updates.
     ///
     /// See <https://learn.microsoft.com/en-us/exchange/client-developer/web-service-reference/itemchanges>
@@ -111,4 +118,31 @@ pub enum ItemChangeDescription {
         #[xml_struct(ns_prefix = "t")]
         message: Message,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn xml(suppress: Option<bool>) -> String {
+        let update = UpdateItem {
+            message_disposition: MessageDisposition::SaveOnly,
+            conflict_resolution: Some(ConflictResolution::AutoResolve),
+            suppress_read_receipts: suppress,
+            item_changes: vec![],
+        };
+        let mut writer = quick_xml::Writer::new(Vec::new());
+        update
+            .serialize_as_element(&mut writer, "UpdateItem")
+            .unwrap();
+        String::from_utf8(writer.into_inner()).unwrap()
+    }
+
+    #[test]
+    fn suppress_read_receipts_is_written_only_when_set() {
+        let with = xml(Some(true));
+        assert!(with.contains(r#"SuppressReadReceipts="true""#), "{with}");
+        let without = xml(None);
+        assert!(!without.contains("SuppressReadReceipts"), "{without}");
+    }
 }

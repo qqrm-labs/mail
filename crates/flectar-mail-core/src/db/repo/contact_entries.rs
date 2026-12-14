@@ -549,6 +549,35 @@ pub fn photo_bytes(conn: &Connection, hash: &str) -> Result<Option<Vec<u8>>> {
     .map_err(Into::into)
 }
 
+/// The embedded photo of the saved contact reached by `email`, whichever of
+/// its addresses matches, for sender avatars. Matching ignores case and
+/// surrounding space.
+pub fn photo_for_email(conn: &Connection, email: &str) -> Result<Option<Vec<u8>>> {
+    let email = email.trim();
+    if email.is_empty() {
+        return Ok(None);
+    }
+    let hash = conn
+        .query_row(
+            "SELECT e.photo_hash FROM contact_values v
+             JOIN contact_entries e ON e.id = v.contact_id
+             WHERE v.kind = 'EMAIL' AND v.value = ?1 COLLATE NOCASE
+               AND e.photo_hash IS NOT NULL
+               AND NOT EXISTS(
+                   SELECT 1 FROM carddav_objects o
+                   WHERE o.entry_id = e.id AND o.deleted = 1
+               )
+             ORDER BY e.id LIMIT 1",
+            [email],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
+    match hash {
+        Some(hash) => photo_bytes(conn, &hash),
+        None => Ok(None),
+    }
+}
+
 /// Profile fields of a contact saved by an older version, which kept one
 /// email and phone per contact row.
 struct LegacyContact {
@@ -1249,6 +1278,32 @@ mod tests {
         assert!(photo_bytes(&conn, &hash).unwrap().is_some());
         carddav::remove_remote(&conn, book, "/b.vcf").unwrap();
         assert_eq!(photo_bytes(&conn, &hash).unwrap(), None);
+    }
+
+    #[test]
+    fn a_photo_is_found_by_any_address_of_its_contact() {
+        let (conn, book) = setup();
+        let saved = import(
+            &conn,
+            book,
+            "a",
+            "EMAIL;TYPE=WORK:Person@Example.test\r\nEMAIL;TYPE=HOME:other@example.test\r\nPHOTO;ENCODING=b;TYPE=PNG:AAAB\r\n",
+        );
+        assert_eq!(
+            photo_for_email(&conn, " person@example.TEST ").unwrap(),
+            Some(vec![0, 0, 1])
+        );
+        assert_eq!(
+            photo_for_email(&conn, "other@example.test").unwrap(),
+            Some(vec![0, 0, 1])
+        );
+        assert_eq!(
+            photo_for_email(&conn, "stranger@example.test").unwrap(),
+            None
+        );
+        // A contact deleted here, still waiting for its upload, gives no photo.
+        delete(&conn, saved.id, saved.details.revision).unwrap();
+        assert_eq!(photo_for_email(&conn, "other@example.test").unwrap(), None);
     }
 
     #[test]

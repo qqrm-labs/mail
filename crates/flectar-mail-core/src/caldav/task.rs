@@ -324,7 +324,9 @@ enum Session {
     Graph { token: String },
     /// Exchange Web Services.
     Ews {
-        client: crate::exchange::client::EwsClient,
+        // Boxed: the client carries the HTTP connection and its settings,
+        // far more than the other variants.
+        client: Box<crate::exchange::client::EwsClient>,
     },
 }
 
@@ -369,19 +371,22 @@ async fn sign_in(
         }
         CalendarConnectionKind::Ews => {
             // The Exchange account's own mail password signs in to EWS.
-            let password = credentials::load_async(
-                credentials.clone(),
-                cfg.account_id,
-                Slot::Password,
-            )
-            .await?;
+            let password =
+                credentials::load_async(credentials.clone(), cfg.account_id, Slot::Password)
+                    .await?;
             let client = crate::exchange::client::EwsClient::connect(
+                crate::net::proxy::Owner::Account(cfg.account_id),
                 &crate::exchange::client::ews_url(&cfg.base_url),
                 &cfg.username,
                 &password,
+                // The connection settings of the account are not part of
+                // this calendar row; the system's trust applies.
+                "",
             )
             .await?;
-            Ok(Session::Ews { client })
+            Ok(Session::Ews {
+                client: Box::new(client),
+            })
         }
     }
 }
@@ -903,9 +908,24 @@ impl Cycle<'_> {
                 )
                 .await
             }
-            Session::Ews { .. } => Err(CoreError::Other(
-                "answering invitations over Exchange is not supported yet".into(),
-            )),
+            Session::Ews { client } => {
+                // Exchange answers through the item the response refers to:
+                // the meeting request when we know it, else the stored copy.
+                let reference = match row.event.message_id {
+                    Some(message_id) => {
+                        self.db
+                            .read(move |conn| repo::ews::item_for_message(conn, message_id))
+                            .await?
+                    }
+                    None => None,
+                }
+                .or_else(|| row.caldav_href.clone())
+                .ok_or_else(|| {
+                    CoreError::Other("Exchange has no item for this invitation".into())
+                })?;
+                crate::exchange::calendar::answer(client, &reference, &answer.partstat, comment)
+                    .await
+            }
         }
     }
 

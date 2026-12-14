@@ -7,14 +7,17 @@
 
 use super::client::EwsClient;
 use crate::db::repo;
-use crate::error::Result;
+use crate::error::{CoreError, Result};
+use crate::events::CoreEvent;
 use crate::models::{AccountConfig, now_ms, roles};
 use crate::sync::engine::SyncCtx;
 use ews::delete_item::DeleteItem;
 use ews::empty_folder::EmptyFolder;
 use ews::mark_all_read::MarkAllItemsAsRead;
 use ews::move_item::MoveItem;
-use ews::update_item::{ConflictResolution, ItemChange, ItemChangeDescription, ItemChangeInner, UpdateItem, Updates};
+use ews::update_item::{
+    ConflictResolution, ItemChange, ItemChangeDescription, ItemChangeInner, UpdateItem, Updates,
+};
 use ews::{
     BaseFolderId, BaseItemId, CopyMoveItemData, DeleteType, Flag, FlagStatus, Message,
     MessageDisposition, OperationResponse, PathToElement,
@@ -30,6 +33,10 @@ struct ItemRef {
 const ACTIONS_PER_TURN: usize = 50;
 /// A failed action waits this long before another try.
 const RETRY_AFTER_MS: i64 = 5 * 60 * 1000;
+/// Tries before an action that keeps failing is given up on.
+const MAX_ATTEMPTS: i64 = 8;
+/// A failed sign-in waits this long before another try.
+const AUTH_RETRY_AFTER_MS: i64 = 60 * 1000;
 
 /// Runs the account's due actions over EWS.
 pub(crate) async fn run_due_actions(
@@ -72,6 +79,82 @@ pub(crate) async fn run_due_actions(
                         "Exchange action failed"
                     );
                     let message = error.to_string();
+                    // A rotated change key is fetched again, once, instead of
+                    // burning the action's tries.
+                    if stale_change_key(&error)
+                        && let Some(message_id) = action.message_id
+                        && ctx
+                            .db
+                            .write(move |conn| {
+                                repo::actions::note_change_key_retry(conn, action_id)
+                            })
+                            .await?
+                    {
+                        ctx.db
+                            .write(move |conn| repo::ews::forget_change_key(conn, message_id))
+                            .await?;
+                        continue;
+                    }
+                    // A sign-in or transport problem is not the action's
+                    // fault: it waits without using up its tries.
+                    let wait = match &error {
+                        CoreError::Auth(_) | CoreError::NeedsReauth => Some(AUTH_RETRY_AFTER_MS),
+                        CoreError::Network(_) | CoreError::Offline => Some(RETRY_AFTER_MS),
+                        _ => None,
+                    };
+                    if let Some(wait) = wait {
+                        let saved = message.clone();
+                        ctx.db
+                            .write(move |conn| {
+                                repo::actions::defer_offline(
+                                    conn,
+                                    action_id,
+                                    now_ms() + wait,
+                                    &saved,
+                                )
+                            })
+                            .await?;
+                        ctx.bus.emit(CoreEvent::ActionState {
+                            action_id,
+                            state: "retrying".into(),
+                            error: Some(message),
+                        });
+                        continue;
+                    }
+                    // The item the action was about is gone: what it wanted
+                    // is already the case, so it is finished, not retried.
+                    if item_is_gone(&error) {
+                        let finished = match action.kind.as_str() {
+                            "delete_permanently" => {
+                                crate::sync::finish_permanent_delete(ctx, action.message_id).await
+                            }
+                            _ => Ok(()),
+                        };
+                        if let Err(error) = finished {
+                            tracing::warn!(account_id, action_id, %error, "finishing a gone item failed");
+                        } else {
+                            ctx.db
+                                .write(move |conn| {
+                                    repo::actions::set_state(conn, action_id, "done", None)
+                                })
+                                .await?;
+                            continue;
+                        }
+                    }
+                    if action.attempts + 1 >= MAX_ATTEMPTS {
+                        let saved = message.clone();
+                        ctx.db
+                            .write(move |conn| {
+                                repo::actions::set_state(conn, action_id, "failed", Some(&saved))
+                            })
+                            .await?;
+                        ctx.bus.emit(CoreEvent::ActionState {
+                            action_id,
+                            state: "failed".into(),
+                            error: Some(message),
+                        });
+                        continue;
+                    }
                     ctx.db
                         .write(move |conn| {
                             repo::actions::bump_attempt(
@@ -197,6 +280,10 @@ async fn execute(
                 .await?;
             Ok(())
         }
+        // EWS has no operation that sends a read receipt the user agreed to:
+        // it goes by SMTP, as it does for the other protocols, and fails
+        // visibly when the account has no submission server.
+        "read_receipt" => crate::queue::send_read_receipt(ctx, config, action).await,
         // Local-only kinds recorded for undo history, and kinds Exchange has
         // no place for yet: nothing waits on the server forever.
         _ => Ok(()),
@@ -244,7 +331,9 @@ async fn ensure_change_key(
             continue;
         };
         for fetched in message.items.inner {
-            if let Some(id) = fetched.inner_message().item_id.as_ref()
+            if let Some(id) = fetched
+                .inner_message()
+                .and_then(|message| message.item_id.as_ref())
                 && let Some(change_key) = id.change_key.clone()
             {
                 let account_id = config.id;
@@ -287,6 +376,9 @@ async fn set_read(client: &EwsClient, item: &ItemRef, read: bool) -> Result<()> 
             is_read: Some(read),
             ..Message::default()
         },
+        // Marking mail read here must not let Exchange send a read receipt
+        // before the app asks for one.
+        Some(true),
     )
     .await
 }
@@ -307,6 +399,7 @@ async fn set_flag(client: &EwsClient, item: &ItemRef, status: FlagStatus) -> Res
             }),
             ..Message::default()
         },
+        None,
     )
     .await
 }
@@ -316,11 +409,13 @@ async fn update_item(
     item: &ItemRef,
     field_uri: PathToElement,
     message: Message,
+    suppress_read_receipts: Option<bool>,
 ) -> Result<()> {
     client
         .call(UpdateItem {
             message_disposition: MessageDisposition::SaveOnly,
             conflict_resolution: Some(ConflictResolution::AutoResolve),
+            suppress_read_receipts,
             item_changes: vec![ItemChange {
                 item_change: ItemChangeInner {
                     item_id: BaseItemId::ItemId {
@@ -362,7 +457,8 @@ async fn delete_item(client: &EwsClient, item: &ItemRef) -> Result<()> {
             delete_type: DeleteType::HardDelete,
             send_meeting_cancellations: None,
             affected_task_occurrences: None,
-            suppress_read_receipts: None,
+            // Deleting unread mail must not send its read receipt either.
+            suppress_read_receipts: Some(true),
             item_ids: vec![BaseItemId::ItemId {
                 id: item.id.clone(),
                 change_key: item.change_key.clone(),
@@ -370,4 +466,54 @@ async fn delete_item(client: &EwsClient, item: &ItemRef) -> Result<()> {
         })
         .await?;
     Ok(())
+}
+
+/// Whether the server refused because the item's change key moved on.
+fn stale_change_key(error: &CoreError) -> bool {
+    matches!(error, CoreError::Ews(ews) if ews.is_stale_change_key())
+}
+
+/// Whether the server says the item an action names no longer exists, so
+/// the action has nothing left to do.
+fn item_is_gone(error: &CoreError) -> bool {
+    matches!(error, CoreError::Ews(ews) if ews.is_item_gone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The error an EWS server refusal becomes.
+    fn refused(code: ews::ResponseCode) -> CoreError {
+        CoreError::Ews(crate::error::EwsError {
+            operation: "Test",
+            code: Some(code),
+            http_status: None,
+            message: "refused".into(),
+        })
+    }
+
+    #[test]
+    fn a_gone_item_is_finished_not_retried() {
+        assert!(item_is_gone(&refused(ews::ResponseCode::ErrorItemNotFound)));
+        assert!(!item_is_gone(&refused(
+            ews::ResponseCode::ErrorInvalidChangeKey
+        )));
+        assert!(!item_is_gone(&CoreError::Network(
+            "EWS request timed out".into()
+        )));
+    }
+
+    #[test]
+    fn a_rotated_change_key_is_retried() {
+        assert!(stale_change_key(&refused(
+            ews::ResponseCode::ErrorInvalidChangeKey
+        )));
+        assert!(stale_change_key(&refused(
+            ews::ResponseCode::ErrorChangeKeyRequiredForWriteOperations
+        )));
+        assert!(!stale_change_key(&refused(
+            ews::ResponseCode::ErrorItemNotFound
+        )));
+    }
 }

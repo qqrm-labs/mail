@@ -1,160 +1,51 @@
-//! A signed-in EWS session and the typed SOAP calls made through it.
+//! EWS operations over the Exchange HTTP connection.
 
-use crate::error::{CoreError, Result};
-use base64::Engine;
-use base64::prelude::BASE64_STANDARD;
+use super::http::ExchangeHttp;
+use crate::error::{CoreError, EwsError, Result};
+use crate::net::proxy;
 use ews::server_version::ExchangeServerVersion;
 use ews::soap::{Envelope, Header};
 use ews::{Operation, OperationResponse, ResponseClass};
-use ntlmclient::{Credentials, Flags, Message, NegotiateMessage};
-use std::time::Duration;
-
-/// Bound for any one EWS request.
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
-/// EWS responses are XML mail data; bound one like other network replies.
-const MAX_RESPONSE_BYTES: usize = 256 * 1024 * 1024;
 
 /// A signed-in EWS session.
 ///
-/// NTLM authentication is completed once when the session opens; the server's
-/// session cookie then carries every later request through the same
-/// [`reqwest::Client`].
+/// The sign-in runs on each connection that carries a request (NTLM
+/// authenticates a connection, not a session), and a request the server
+/// challenges again is repeated after a new handshake; see
+/// [`ExchangeHttp`].
 pub struct EwsClient {
-    http: reqwest::Client,
-    /// The Exchange Web Services endpoint, such as
-    /// `https://owa.example.com/EWS/Exchange.asmx`.
-    url: String,
+    http: ExchangeHttp,
 }
 
 impl EwsClient {
     /// Signs in to the EWS endpoint at `url` with a domain account.
     ///
     /// `username` may be `DOMAIN\user`, `user@domain`, or a bare user name.
-    pub async fn connect(url: &str, username: &str, password: &str) -> Result<Self> {
-        let http = reqwest::Client::builder()
-            .cookie_store(true)
-            .timeout(REQUEST_TIMEOUT)
-            .build()
-            .map_err(|error| CoreError::Network(format!("EWS client: {error}")))?;
-        let client = Self {
-            http,
-            url: url.to_owned(),
-        };
-        client.sign_in(username, password).await?;
-        Ok(client)
+    /// `owner` picks the proxy and certificate settings of the connection.
+    pub async fn connect(
+        owner: proxy::Owner,
+        url: &str,
+        username: &str,
+        password: &str,
+        certificate_pem: &str,
+    ) -> Result<Self> {
+        let http = ExchangeHttp::new(owner, url, username, password, certificate_pem)?;
+        Ok(Self { http })
     }
 
     /// The endpoint this session talks to.
     pub fn url(&self) -> &str {
-        &self.url
-    }
-
-    /// Runs the NTLM negotiate/challenge/authenticate exchange once.
-    async fn sign_in(&self, username: &str, password: &str) -> Result<()> {
-        let local_hostname = hostname::get()
-            .ok()
-            .and_then(|name| name.into_string().ok())
-            .unwrap_or_default();
-        let (domain, user) = split_login(username);
-
-        let nego_flags = Flags::NEGOTIATE_UNICODE
-            | Flags::REQUEST_TARGET
-            | Flags::NEGOTIATE_NTLM
-            | Flags::NEGOTIATE_WORKSTATION_SUPPLIED;
-        let nego_msg = Message::Negotiate(NegotiateMessage {
-            flags: nego_flags,
-            supplied_domain: String::new(),
-            supplied_workstation: local_hostname.clone(),
-            os_version: Default::default(),
-        });
-        let nego_b64 = BASE64_STANDARD.encode(
-            nego_msg
-                .to_bytes()
-                .map_err(|error| CoreError::Ews(format!("NTLM negotiate: {error}")))?,
-        );
-
-        let response = self
-            .http
-            .get(&self.url)
-            .header(reqwest::header::AUTHORIZATION, format!("NTLM {nego_b64}"))
-            .send()
-            .await
-            .map_err(|error| CoreError::Network(format!("EWS sign-in: {error}")))?;
-        // Exchange may redirect to a specialized authentication URL.
-        let auth_url = response.url().clone();
-        let challenge_header = response
-            .headers()
-            .get(reqwest::header::WWW_AUTHENTICATE)
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_owned)
-            .ok_or_else(|| {
-                CoreError::Auth(format!(
-                    "EWS sign-in at {} did not offer NTLM (HTTP {})",
-                    self.url,
-                    response.status()
-                ))
-            })?;
-        let challenge_b64 = challenge_header
-            .split_whitespace()
-            .nth(1)
-            .ok_or_else(|| CoreError::Auth("EWS sign-in: malformed NTLM challenge".into()))?;
-        let challenge_bytes = BASE64_STANDARD
-            .decode(challenge_b64)
-            .map_err(|error| CoreError::Auth(format!("EWS sign-in: {error}")))?;
-        let challenge = Message::try_from(challenge_bytes.as_slice())
-            .map_err(|error| CoreError::Auth(format!("EWS sign-in: {error}")))?;
-        let challenge_content = match challenge {
-            Message::Challenge(challenge) => challenge,
-            other => {
-                return Err(CoreError::Auth(format!(
-                    "EWS sign-in: unexpected NTLM message {other:?}"
-                )));
-            }
-        };
-        let target_info_bytes: Vec<u8> = challenge_content
-            .target_information
-            .iter()
-            .flat_map(|entry| entry.to_bytes())
-            .collect();
-        let credentials = Credentials {
-            username: user,
-            password: password.to_owned(),
-            domain,
-        };
-        let challenge_response = ntlmclient::respond_challenge_ntlm_v2(
-            challenge_content.challenge,
-            &target_info_bytes,
-            ntlmclient::get_ntlm_time(),
-            &credentials,
-        );
-        let auth_flags = Flags::NEGOTIATE_UNICODE | Flags::NEGOTIATE_NTLM;
-        let auth_msg = challenge_response.to_message(&credentials, &local_hostname, auth_flags);
-        let auth_b64 = BASE64_STANDARD.encode(
-            auth_msg
-                .to_bytes()
-                .map_err(|error| CoreError::Ews(format!("NTLM authenticate: {error}")))?,
-        );
-        let response = self
-            .http
-            .get(auth_url)
-            .header(reqwest::header::AUTHORIZATION, format!("NTLM {auth_b64}"))
-            .send()
-            .await
-            .map_err(|error| CoreError::Network(format!("EWS sign-in: {error}")))?;
-        if !response.status().is_success() && response.status() != reqwest::StatusCode::FOUND {
-            return Err(CoreError::Auth(format!(
-                "EWS sign-in was refused (HTTP {})",
-                response.status()
-            )));
-        }
-        Ok(())
+        self.http.url()
     }
 
     /// Runs one typed EWS operation and returns its typed response message.
     ///
     /// A `ResponseClass::Error` or `Warning` in the response messages is an
     /// error here; callers that need every message use [`Self::call_raw`].
-    pub async fn call<Op>(&self, operation: Op) -> Result<<Op::Response as OperationResponse>::Message>
+    pub async fn call<Op>(
+        &self,
+        operation: Op,
+    ) -> Result<<Op::Response as OperationResponse>::Message>
     where
         Op: Operation,
     {
@@ -162,17 +53,17 @@ impl EwsClient {
         let mut messages = response.into_response_messages();
         match messages.pop() {
             Some(ResponseClass::Success(message)) => Ok(message),
-            Some(ResponseClass::Error(error)) => Err(CoreError::Ews(format!(
-                "{}: {:?}: {}",
-                <Op as Operation>::NAME,
-                error.response_code,
-                error.message_text
-            ))),
-            Some(ResponseClass::Warning(_)) => Err(CoreError::Ews(format!(
+            Some(ResponseClass::Error(error)) => Err(CoreError::Ews(EwsError {
+                operation: <Op as Operation>::NAME,
+                code: Some(error.response_code),
+                http_status: None,
+                message: error.message_text,
+            })),
+            Some(ResponseClass::Warning(_)) => Err(CoreError::ews(format!(
                 "{}: the server answered with a warning",
                 <Op as Operation>::NAME
             ))),
-            None => Err(CoreError::Ews(format!(
+            None => Err(CoreError::ews(format!(
                 "{}: the server answered without a response message",
                 <Op as Operation>::NAME
             ))),
@@ -193,83 +84,55 @@ impl EwsClient {
         };
         let xml = envelope
             .as_xml_document()
-            .map_err(|error| CoreError::Ews(format!("{}: {error}", <Op as Operation>::NAME)))?;
-        let response = self
-            .http
-            .post(&self.url)
-            .header(reqwest::header::CONTENT_TYPE, "text/xml; charset=utf-8")
-            .body(xml)
-            .send()
-            .await
-            .map_err(|error| {
-                CoreError::Network(format!("EWS {}: {error}", <Op as Operation>::NAME))
-            })?;
-        let status = response.status();
-        if status == reqwest::StatusCode::UNAUTHORIZED {
+            .map_err(|error| CoreError::ews(format!("{}: {error}", <Op as Operation>::NAME)))?;
+        let reply = self.http.post(&xml).await?;
+        let status = reply.status;
+        let bytes = reply.body;
+        if status == 401 {
             return Err(CoreError::Auth(format!(
                 "EWS {}: the server asked to sign in again",
                 <Op as Operation>::NAME
             )));
         }
-        let bytes = response.bytes().await.map_err(|error| {
-            CoreError::Network(format!("EWS {}: {error}", <Op as Operation>::NAME))
-        })?;
-        if !status.is_success() {
+        if !(200..300).contains(&status) {
             // Exchange reports a request it cannot take as a SOAP fault,
             // often with an HTTP error status.
             let fault = Envelope::<Op::Response>::from_xml_document(&bytes)
                 .err()
                 .map(|error| error.to_string())
                 .unwrap_or_default();
-            return Err(CoreError::Ews(format!(
-                "EWS {}: HTTP {status}{}",
-                <Op as Operation>::NAME,
-                if fault.is_empty() {
-                    String::new()
+            return Err(CoreError::Ews(EwsError {
+                operation: <Op as Operation>::NAME,
+                code: None,
+                http_status: Some(status),
+                message: if fault.is_empty() {
+                    "the server refused the request".to_string()
                 } else {
-                    format!(": {fault}")
-                }
-            )));
-        }
-        if bytes.len() > MAX_RESPONSE_BYTES {
-            return Err(CoreError::ResponseTooLarge {
-                context: "EWS response",
-                max_bytes: MAX_RESPONSE_BYTES,
-            });
+                    fault
+                },
+            }));
         }
         let envelope = Envelope::<Op::Response>::from_xml_document(&bytes)
-            .map_err(|error| CoreError::Ews(format!("EWS {}: {error}", <Op as Operation>::NAME)))?;
+            .map_err(|error| CoreError::ews(format!("EWS {}: {error}", <Op as Operation>::NAME)))?;
         Ok(envelope.body)
     }
 }
 
-/// The EWS endpoint for an account whose server is `host`.
+/// The EWS endpoint for an account whose server is `host`: a bare host gets
+/// the standard path, while a full URL keeps the path it names (Autodiscover
+/// returns the whole endpoint, in any case or with a query).
 pub fn ews_url(host: &str) -> String {
     let host = host.trim().trim_end_matches('/');
     if host.starts_with("http://") || host.starts_with("https://") {
-        // A URL that already names an .asmx service is the endpoint, wherever
-        // it lives: Autodiscover may name a non-standard virtual directory.
-        let is_endpoint = url::Url::parse(host)
-            .ok()
-            .is_some_and(|url| url.path().to_ascii_lowercase().ends_with(".asmx"));
-        if is_endpoint {
+        let Ok(mut url) = url::Url::parse(host) else {
             return host.to_owned();
+        };
+        if url.path().is_empty() || url.path() == "/" {
+            url.set_path("/EWS/Exchange.asmx");
         }
-        return format!("{host}/EWS/Exchange.asmx");
+        return url.to_string();
     }
     format!("https://{host}/EWS/Exchange.asmx")
-}
-
-/// Splits a sign-in name into NTLM's domain and user parts.
-fn split_login(username: &str) -> (String, String) {
-    let username = username.trim();
-    if let Some((domain, user)) = username.split_once('\\') {
-        (domain.trim().to_owned(), user.trim().to_owned())
-    } else if let Some((user, domain)) = username.split_once('@') {
-        (domain.trim().to_owned(), user.trim().to_owned())
-    } else {
-        (String::new(), username.to_owned())
-    }
 }
 
 #[cfg(test)]
@@ -277,24 +140,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn logins_split_into_domain_and_user() {
-        assert_eq!(
-            split_login("CROC\\abeliakov"),
-            ("CROC".to_string(), "abeliakov".to_string())
-        );
-        assert_eq!(
-            split_login("abeliakov@orionsoft.ru"),
-            ("orionsoft.ru".to_string(), "abeliakov".to_string())
-        );
-        assert_eq!(
-            split_login("abeliakov"),
-            (String::new(), "abeliakov".to_string())
-        );
-    }
-
-    #[test]
     fn ews_url_uses_the_standard_endpoint() {
-        assert_eq!(ews_url("owa.croc.ru"), "https://owa.croc.ru/EWS/Exchange.asmx");
+        assert_eq!(
+            ews_url("owa.croc.ru"),
+            "https://owa.croc.ru/EWS/Exchange.asmx"
+        );
         assert_eq!(
             ews_url("https://owa.croc.ru/EWS/Exchange.asmx"),
             "https://owa.croc.ru/EWS/Exchange.asmx"
@@ -303,9 +153,15 @@ mod tests {
             ews_url("https://exchange.example.com/"),
             "https://exchange.example.com/EWS/Exchange.asmx"
         );
+        // A full endpoint from Autodiscover is kept as it is, whatever its
+        // case or query.
         assert_eq!(
-            ews_url("https://exchange.example.com/custom/exchange.asmx"),
-            "https://exchange.example.com/custom/exchange.asmx"
+            ews_url("https://owa.croc.ru/ews/exchange.asmx"),
+            "https://owa.croc.ru/ews/exchange.asmx"
+        );
+        assert_eq!(
+            ews_url("https://owa.croc.ru/EWS/Exchange.asmx?x=1"),
+            "https://owa.croc.ru/EWS/Exchange.asmx?x=1"
         );
     }
 }

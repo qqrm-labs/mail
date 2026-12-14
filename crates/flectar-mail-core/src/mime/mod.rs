@@ -846,7 +846,7 @@ fn header_declares_base64(mime_header: &[u8]) -> bool {
     })
 }
 
-fn decode_base64_transfer(input: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn decode_base64_transfer(input: &[u8]) -> Option<Vec<u8>> {
     use base64::Engine;
 
     let compact = if input.iter().any(u8::is_ascii_whitespace) {
@@ -897,7 +897,7 @@ fn decoded_looks_like_html(decoded: &[u8]) -> bool {
                 .any(|value| value.eq_ignore_ascii_case(b"<html")))
 }
 
-fn decoded_looks_like_calendar(decoded: &[u8]) -> bool {
+pub(crate) fn decoded_looks_like_calendar(decoded: &[u8]) -> bool {
     let decoded = decoded.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(decoded);
     let start = decoded
         .iter()

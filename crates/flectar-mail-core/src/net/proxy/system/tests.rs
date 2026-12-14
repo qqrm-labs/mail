@@ -121,6 +121,33 @@ fn mail_goes_past_the_systems_web_proxies() {
 }
 
 #[test]
+fn http_requests_take_the_systems_web_proxies() {
+    let source = Fixed(vec![
+        "http://web.proxy:3128",
+        "socks5://socks.proxy",
+        "direct://",
+    ]);
+    assert_eq!(
+        http_routes(Some(&source), "https", "exchange.example.com", 443),
+        [
+            Route::Proxy(ProxyServer {
+                kind: ProxyKind::Http,
+                host: "web.proxy".into(),
+                port: 3128,
+                credentials: None,
+            }),
+            Route::Proxy(ProxyServer {
+                kind: ProxyKind::Socks5,
+                host: "socks.proxy".into(),
+                port: 1080,
+                credentials: None,
+            }),
+            Route::Direct,
+        ]
+    );
+}
+
+#[test]
 fn http_requests_resolve_socks_names_at_the_proxy() {
     let source = Fixed(vec!["socks5://socks.proxy"]);
     assert_eq!(

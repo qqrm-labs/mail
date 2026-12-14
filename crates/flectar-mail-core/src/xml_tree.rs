@@ -1,4 +1,4 @@
-//! A small XML tree with bounds, for the configuration documents a mail
+﻿//! A small XML tree with bounds, for the configuration documents a mail
 //! client reads: autoconfig files and Exchange Autodiscover answers.
 //!
 //! Elements are matched by their local name, so a document's namespace

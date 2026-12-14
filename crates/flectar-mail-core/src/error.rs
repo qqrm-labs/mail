@@ -31,7 +31,7 @@ pub enum CoreError {
     #[error("pop3 error: {0}")]
     Pop3(String),
     #[error("ews error: {0}")]
-    Ews(String),
+    Ews(#[source] EwsError),
     #[error("send status uncertain: {0}")]
     SendUncertain(String),
     #[error("smtp error: {0}")]
@@ -77,7 +77,95 @@ pub enum CoreError {
     Other(String),
 }
 
+/// A failed EWS operation, with the server's own code kept so callers decide
+/// by it instead of by its text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EwsError {
+    /// The operation, such as `GetItem`.
+    pub operation: &'static str,
+    /// The SOAP response code, when the server sent one.
+    pub code: Option<ews::ResponseCode>,
+    /// The HTTP status, when the failure came from one.
+    pub http_status: Option<u16>,
+    /// The server's message text.
+    pub message: String,
+}
+
+impl EwsError {
+    /// A failure that carries only a message.
+    pub fn text(message: impl Into<String>) -> Self {
+        Self {
+            operation: "",
+            code: None,
+            http_status: None,
+            message: message.into(),
+        }
+    }
+
+    /// Whether the server no longer knows the sync state: the listing has to
+    /// start over.
+    pub fn is_invalid_sync_state(&self) -> bool {
+        self.code == Some(ews::ResponseCode::ErrorInvalidSyncStateData)
+    }
+
+    /// Whether the item is no longer on the server, so an action about it has
+    /// nothing left to do.
+    pub fn is_item_gone(&self) -> bool {
+        self.code == Some(ews::ResponseCode::ErrorItemNotFound)
+    }
+
+    /// Whether the item's change key moved on: it is fetched again.
+    pub fn is_stale_change_key(&self) -> bool {
+        matches!(
+            self.code,
+            Some(
+                ews::ResponseCode::ErrorInvalidChangeKey
+                    | ews::ResponseCode::ErrorChangeKeyRequiredForWriteOperations
+            )
+        )
+    }
+
+    /// Whether the server's answer leaves it open whether it did the work:
+    /// an HTTP server error, or a SOAP code that does not prove a refusal.
+    pub fn is_maybe_processed(&self) -> bool {
+        if self.http_status.is_some_and(|status| status >= 500) {
+            return true;
+        }
+        matches!(
+            self.code,
+            Some(
+                ews::ResponseCode::ErrorInternalServerError
+                    | ews::ResponseCode::ErrorInternalServerTransientError
+                    | ews::ResponseCode::ErrorServerBusy
+            )
+        )
+    }
+}
+
+impl std::fmt::Display for EwsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if !self.operation.is_empty() {
+            write!(f, "{}: ", self.operation)?;
+        }
+        if let Some(code) = &self.code {
+            write!(f, "{code:?}: ")?;
+        }
+        write!(f, "{}", self.message)?;
+        if let Some(status) = self.http_status {
+            write!(f, " (HTTP {status})")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for EwsError {}
+
 impl CoreError {
+    /// An EWS failure that carries only a message.
+    pub fn ews(message: impl Into<String>) -> Self {
+        CoreError::Ews(EwsError::text(message))
+    }
+
     /// Stable, language-agnostic token identifying the error variant. A UI may
     /// map this to localized copy; the human-readable display string remains a
     /// fallback.

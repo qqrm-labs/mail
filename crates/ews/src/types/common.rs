@@ -10,7 +10,7 @@ use time::{OffsetDateTime, PrimitiveDateTime};
 use xml_struct::XmlSerialize;
 
 pub mod response;
-pub use self::response::{ResponseClass, ResponseMessages};
+pub use self::response::{ResponseClass, ResponseCode, ResponseMessages};
 pub mod message_xml;
 pub use self::message_xml::MessageXml;
 
@@ -429,6 +429,20 @@ pub struct ItemId {
     pub change_key: Option<String>,
 }
 
+/// The identifier of the item a meeting response refers to.
+///
+/// See <https://learn.microsoft.com/en-us/exchange/client-developer/web-service-reference/referenceitemid>
+#[derive(Clone, Debug, Deserialize, XmlSerialize, PartialEq, Eq)]
+pub struct ReferenceItemId {
+    #[xml_struct(attribute)]
+    #[serde(rename = "@Id")]
+    pub id: String,
+
+    #[serde(rename = "@ChangeKey")]
+    #[xml_struct(attribute)]
+    pub change_key: Option<String>,
+}
+
 /// The representation of a folder in an EWS operation.
 #[derive(Clone, Debug, Deserialize, XmlSerialize, Eq, PartialEq)]
 #[xml_struct(variant_ns_prefix = "t")]
@@ -607,11 +621,33 @@ pub enum RealItem {
     MeetingCancellation(Message),
     Task(Message),
     PostItem(Message),
+    /// An accept reply to a meeting request.
+    ///
+    /// See <https://learn.microsoft.com/en-us/exchange/client-developer/web-service-reference/acceptitem>
+    AcceptItem {
+        #[xml_struct(ns_prefix = "t")]
+        reference_item_id: ReferenceItemId,
+    },
+    /// A tentative accept reply to a meeting request.
+    ///
+    /// See <https://learn.microsoft.com/en-us/exchange/client-developer/web-service-reference/tentativelyacceptitem>
+    TentativeItem {
+        #[xml_struct(ns_prefix = "t")]
+        reference_item_id: ReferenceItemId,
+    },
+    /// A decline reply to a meeting request.
+    ///
+    /// See <https://learn.microsoft.com/en-us/exchange/client-developer/web-service-reference/declineitem>
+    DeclineItem {
+        #[xml_struct(ns_prefix = "t")]
+        reference_item_id: ReferenceItemId,
+    },
 }
 
 impl RealItem {
-    /// Return the [`Message`] object contained within this [`RealItem`].
-    pub fn inner_message(&self) -> &Message {
+    /// Return the [`Message`] object contained within this [`RealItem`], for
+    /// the kinds of item that carry one.
+    pub fn inner_message(&self) -> Option<&Message> {
         use RealItem::*;
         match self {
             Item(message)
@@ -624,12 +660,14 @@ impl RealItem {
             | MeetingResponse(message)
             | MeetingCancellation(message)
             | Task(message)
-            | PostItem(message) => message,
+            | PostItem(message) => Some(message),
+            AcceptItem { .. } | TentativeItem { .. } | DeclineItem { .. } => None,
         }
     }
 
-    /// Take ownership of the inner [`Message`].
-    pub fn into_inner_message(self) -> Message {
+    /// Take ownership of the inner [`Message`], for the kinds of item that
+    /// carry one.
+    pub fn into_inner_message(self) -> Option<Message> {
         use RealItem::*;
         match self {
             Item(message)
@@ -642,7 +680,8 @@ impl RealItem {
             | MeetingResponse(message)
             | MeetingCancellation(message)
             | Task(message)
-            | PostItem(message) => message,
+            | PostItem(message) => Some(message),
+            AcceptItem { .. } | TentativeItem { .. } | DeclineItem { .. } => None,
         }
     }
 }
@@ -926,6 +965,13 @@ pub struct Message {
     /// `Tentative` or `NoResponseReceived`.
     #[xml_struct(ns_prefix = "t")]
     pub my_response_type: Option<String>,
+
+    /// For an occurrence or an exception of a recurring series, the start of
+    /// the occurrence it replaces. The series master has none.
+    ///
+    /// See <https://learn.microsoft.com/en-us/exchange/client-developer/web-service-reference/recurrenceid>
+    #[xml_struct(ns_prefix = "t")]
+    pub recurrence_id: Option<DateTime>,
 }
 
 /// An extended MAPI property of an Exchange item or folder.

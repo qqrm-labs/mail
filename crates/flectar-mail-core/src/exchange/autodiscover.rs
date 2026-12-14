@@ -1,4 +1,4 @@
-//! Exchange Autodiscover (POX): the address's EWS endpoint from its domain.
+﻿//! Exchange Autodiscover (POX): the address's EWS endpoint from its domain.
 //!
 //! The client posts one XML request to the domain's Autodiscover endpoint,
 //! which answers with the Exchange server's settings:
@@ -81,19 +81,14 @@ pub(crate) fn candidate_urls(address: &str) -> Vec<String> {
     ]
 }
 
-/// Whether `host` belongs with `domain`: the same host, a subdomain of it, or
-/// a domain it is a subdomain of. A redirect off the address's site is not
-/// followed, so the sign-in never goes to an unrelated server.
+/// Whether `host` belongs with `domain`: the same host or a subdomain of it.
+/// A parent domain is not trusted - `example.com` is another administrative
+/// zone than `corp.example.com`, and may be delegated or squatted - so a
+/// redirect there is not followed with the sign-in.
 fn same_site(domain: &str, host: &str) -> bool {
-    let domain = domain.trim_end_matches('.');
-    let host = host.trim_end_matches('.');
-    host.eq_ignore_ascii_case(domain)
-        || host
-            .to_ascii_lowercase()
-            .ends_with(&format!(".{}", domain.to_ascii_lowercase()))
-        || domain
-            .to_ascii_lowercase()
-            .ends_with(&format!(".{}", host.to_ascii_lowercase()))
+    let domain = domain.trim_end_matches('.').to_ascii_lowercase();
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    host == domain || host.ends_with(&format!(".{domain}"))
 }
 
 /// The request asking for `address`'s settings.
@@ -282,7 +277,7 @@ fn autodiscover_post(username: &str, password: &str) -> Result<Post<'static>> {
         // endpoint that answers.
         .redirect(reqwest::redirect::Policy::none())
         .timeout(TIMEOUT)
-        .user_agent(concat!("Flectar-Mail/", env!("CARGO_PKG_VERSION")))
+        .user_agent(proxy::USER_AGENT)
         .build()
         .map_err(|error| CoreError::Network(format!("Autodiscover client: {error}")))?;
     let username = username.to_owned();
@@ -296,6 +291,11 @@ fn autodiscover_post(username: &str, password: &str) -> Result<Post<'static>> {
 }
 
 /// Sends one Autodiscover request with the account's sign-in.
+///
+/// The first request carries no credentials: a host that merely answers at an
+/// Autodiscover address, such as the company's public website on the bare
+/// domain, never sees the password. Basic auth is offered only after the
+/// server has asked for it with a 401.
 async fn post_autodiscover(
     client: &reqwest::Client,
     url: &str,
@@ -303,16 +303,36 @@ async fn post_autodiscover(
     username: &str,
     password: &str,
 ) -> Reply {
-    let Ok(response) = client
-        .post(url)
-        .basic_auth(username, Some(password))
-        .header(reqwest::header::CONTENT_TYPE, "text/xml; charset=utf-8")
-        .body(body.to_owned())
-        .send()
-        .await
-    else {
+    let request = |sign_in: bool| {
+        let mut request = client
+            .post(url)
+            .header(reqwest::header::CONTENT_TYPE, "text/xml; charset=utf-8")
+            .body(body.to_owned());
+        if sign_in {
+            request = request.basic_auth(username, Some(password));
+        }
+        request.send()
+    };
+    let Ok(mut response) = request(false).await else {
         return Reply::None;
     };
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+        // Credentials answer a named challenge: a bare 401 from a host that
+        // is not the mail server gets nothing.
+        let offers_basic = response
+            .headers()
+            .get_all(reqwest::header::WWW_AUTHENTICATE)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .any(|value| value.to_ascii_lowercase().contains("basic"));
+        if !offers_basic {
+            return Reply::Denied;
+        }
+        let Ok(asked) = request(true).await else {
+            return Reply::None;
+        };
+        response = asked;
+    }
     if response.status().is_redirection() {
         let Some(next) = response
             .headers()
@@ -471,7 +491,8 @@ mod tests {
     #[test]
     fn redirects_stay_on_the_address_site() {
         assert!(same_site("example.com", "autodiscover.example.com"));
-        assert!(same_site("corp.example.com", "example.com"));
+        // The parent domain may be another zone: no credentials there.
+        assert!(!same_site("corp.example.com", "example.com"));
         assert!(!same_site("example.com", "autodiscover.example.net"));
         assert!(!same_site("example.com", "example.com.evil.net"));
     }
@@ -569,26 +590,35 @@ mod tests {
 
     /// Serves one raw HTTP response on a local socket, and returns its port
     /// and what was asked of it.
-    async fn serve_once(response: String) -> (u16, Arc<Mutex<String>>) {
+    async fn serve_once(response: String) -> (u16, Arc<Mutex<Vec<String>>>) {
+        serve(vec![response]).await
+    }
+
+    /// Serves one raw HTTP response per connection, in order, and returns the
+    /// port and every request that was asked of it.
+    async fn serve(responses: Vec<String>) -> (u16, Arc<Mutex<Vec<String>>>) {
         use tokio::io::AsyncWriteExt;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let seen = Arc::new(Mutex::new(String::new()));
+        let seen = Arc::new(Mutex::new(Vec::new()));
         let seen_in_server = Arc::clone(&seen);
         tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            *seen_in_server.lock().unwrap() = read_request(&mut socket).await;
-            socket.write_all(response.as_bytes()).await.unwrap();
-            socket.shutdown().await.ok();
+            for response in responses {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = read_request(&mut socket).await;
+                seen_in_server.lock().unwrap().push(request);
+                socket.write_all(response.as_bytes()).await.unwrap();
+                socket.shutdown().await.ok();
+            }
         });
         (port, seen)
     }
 
-    /// The whole path over a real socket: the HTTP client, the request body,
-    /// the sign-in header and the answer's XML.
+    /// The whole path over a real socket: the HTTP client, the request body
+    /// and the answer's XML. A server that answers without asking gets no
+    /// credentials.
     #[tokio::test]
     async fn a_live_request_reaches_the_server_and_is_read() {
-        use base64::Engine as _;
         let body = r#"<Autodiscover><Response><Account><Protocol><Type>EXCH</Type>
             <EwsUrl>https://owa.example.com/EWS/Exchange.asmx</EwsUrl>
             </Protocol></Account></Response></Autodiscover>"#;
@@ -611,12 +641,58 @@ mod tests {
         .expect("the local server answers");
         assert_eq!(endpoint.host, "owa.example.com");
 
-        let request = seen.lock().unwrap().clone();
+        let request = seen.lock().unwrap().first().cloned().unwrap_or_default();
         assert!(request.starts_with("POST /autodiscover/autodiscover.xml "));
-        let authorization = request
+        assert!(
+            !request
+                .lines()
+                .any(|line| line.to_ascii_lowercase().starts_with("authorization:")),
+            "no sign-in header before the server asks"
+        );
+        assert!(request.contains("<EMailAddress>user@example.com</EMailAddress>"));
+    }
+
+    /// A 401 asks for the sign-in, and only then does the password follow.
+    #[tokio::test]
+    async fn a_live_challenge_is_answered_with_the_sign_in() {
+        use base64::Engine as _;
+        let body = r#"<Autodiscover><Response><Account><Protocol><Type>EXCH</Type>
+            <EwsUrl>https://owa.example.com/EWS/Exchange.asmx</EwsUrl>
+            </Protocol></Account></Response></Autodiscover>"#;
+        let (port, seen) = serve(vec![
+            "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"exchange\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/xml; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
+        ])
+        .await;
+
+        let post = autodiscover_post("user@example.com", "secret").unwrap();
+        let endpoint = discover_urls(
+            vec![format!(
+                "http://127.0.0.1:{port}/autodiscover/autodiscover.xml"
+            )],
+            "example.com",
+            "user@example.com",
+            &post,
+        )
+        .await
+        .expect("the local server answers after the challenge");
+        assert_eq!(endpoint.host, "owa.example.com");
+
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests.len(), 2);
+        assert!(
+            !requests[0]
+                .lines()
+                .any(|line| line.to_ascii_lowercase().starts_with("authorization:")),
+            "the first request stays anonymous"
+        );
+        let authorization = requests[1]
             .lines()
             .find(|line| line.to_ascii_lowercase().starts_with("authorization:"))
-            .expect("the sign-in header goes with the request");
+            .expect("the answer to the challenge carries the sign-in");
         assert_eq!(
             authorization.split_once(':').unwrap().1.trim(),
             format!(
@@ -624,7 +700,6 @@ mod tests {
                 base64::engine::general_purpose::STANDARD.encode("user@example.com:secret")
             )
         );
-        assert!(request.contains("<EMailAddress>user@example.com</EMailAddress>"));
     }
 
     /// A redirect's location is made absolute, and a refused sign-in is told
@@ -648,16 +723,27 @@ mod tests {
             Reply::Redirect(format!("http://127.0.0.1:{port}/next.xml"))
         );
 
-        let (port, _) = serve_once(
-            "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"exchange\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                .into(),
-        )
-        .await;
+        let denied = "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"exchange\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string();
+        let (port, seen) = serve(vec![denied.clone(), denied]).await;
         let reply = post(
             format!("http://127.0.0.1:{port}/autodiscover/autodiscover.xml"),
             request_xml("user@example.com"),
         )
         .await;
         assert_eq!(reply, Reply::Denied);
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(
+            !requests[0]
+                .lines()
+                .any(|line| line.to_ascii_lowercase().starts_with("authorization:")),
+            "the first request stays anonymous"
+        );
+        assert!(
+            requests[1]
+                .to_ascii_lowercase()
+                .contains("authorization: basic "),
+            "the sign-in answers the challenge"
+        );
     }
 }

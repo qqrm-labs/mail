@@ -16,10 +16,10 @@ pub mod db;
 pub mod device_sync;
 pub mod embed;
 pub mod error;
-pub mod exchange;
 mod event_edit;
 mod event_reminders;
 pub mod events;
+pub mod exchange;
 mod file_io;
 pub mod files;
 pub mod googlecal;
@@ -154,6 +154,10 @@ const MAX_CACHED_MESSAGE_BYTES: usize = 128 * 1024 * 1024;
 const NOTIFICATION_BATCH: usize = 32;
 /// How long a notification the host couldn't raise waits for another try.
 const NOTIFICATION_RETRY_MS: i64 = 60_000;
+/// How long a sender photo fetched from the mail server stays fresh.
+const SENDER_PHOTO_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+/// How long the news that a server has no photo of an address is kept.
+const MISSING_SENDER_PHOTO_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 /// Originals written durably before the transaction that refers to them
 /// commits. One nothing refers to was left by an interrupted write.
 const DURABLE_ORIGINAL_SUFFIXES: [&str; 2] =
@@ -2798,23 +2802,30 @@ impl Core {
     /// Checks an Exchange account's EWS endpoint and sign-in by asking for
     /// the Inbox.
     async fn check_ews(&self, args: &mut AddPasswordAccountArgs, id: i64) -> Result<()> {
-        let _ = id;
         // With no server given, Autodiscover finds it from the address.
         if args.incoming_host.trim().is_empty() {
-            let endpoint =
-                crate::exchange::autodiscover::discover(&args.email, &args.username, &args.password)
-                    .await?;
+            let endpoint = crate::exchange::autodiscover::discover(
+                &args.email,
+                &args.username,
+                &args.password,
+            )
+            .await?;
             args.incoming_host = endpoint.url;
             args.incoming_port = endpoint.port;
         }
         let url = crate::exchange::client::ews_url(&args.incoming_host);
-        let client =
-            crate::exchange::client::EwsClient::connect(&url, &args.username, &args.password)
-                .await
-                .map_err(|error| match error {
-                    CoreError::Auth(message) => CoreError::Auth(message),
-                    other => other,
-                })?;
+        let client = crate::exchange::client::EwsClient::connect(
+            net::proxy::Owner::Account(id),
+            &url,
+            &args.username,
+            &args.password,
+            &args.connection.trusted_certificate_pem,
+        )
+        .await
+        .map_err(|error| match error {
+            CoreError::Auth(message) => CoreError::Auth(message),
+            other => other,
+        })?;
         client
             .call(ews::get_folder::GetFolder {
                 folder_shape: ews::FolderShape {
@@ -3076,8 +3087,7 @@ impl Core {
                 None
             }
             MailProtocol::Ews => {
-                net::timeouts::scope(server_timeout, self.check_ews(&mut args, checked_as))
-                    .await?;
+                net::timeouts::scope(server_timeout, self.check_ews(&mut args, checked_as)).await?;
                 None
             }
             MailProtocol::Gmail => return Err(gmail_needs_google_sign_in()),
@@ -4249,10 +4259,7 @@ impl Core {
     ) -> Result<MailExport> {
         match self.account_protocol(account_id).await? {
             MailProtocol::Pop3 | MailProtocol::Local => {}
-            MailProtocol::Gmail
-            | MailProtocol::Imap
-            | MailProtocol::Jmap
-            | MailProtocol::Ews => {
+            MailProtocol::Gmail | MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Ews => {
                 return Err(CoreError::Other(
                     "only POP3 accounts and mail kept on this device are here alone".into(),
                 ));
@@ -6044,11 +6051,43 @@ impl Core {
                     })
                     .await?
             }
-            // Creating folders on an Exchange server is not implemented yet.
             MailProtocol::Ews => {
-                return Err(CoreError::Other(
-                    "creating folders in Exchange accounts is not supported yet".into(),
-                ));
+                let config = self.folder_account_config(account_id).await?;
+                let client =
+                    crate::exchange::folders::connect(self.credentials.clone(), &config).await?;
+                let parent_local_id = parent.as_ref().map(|folder| folder.id);
+                let parent_ews_id = match parent_local_id {
+                    Some(id) => Some(
+                        self.db
+                            .read(move |conn| repo::ews::folder_id(conn, account_id, id))
+                            .await?
+                            .ok_or_else(|| CoreError::NotFound(format!("Exchange folder {id}")))?,
+                    ),
+                    None => None,
+                };
+                let ews_id =
+                    crate::exchange::folders::create(&client, parent_ews_id.as_deref(), &name)
+                        .await?;
+                let path = parent
+                    .as_ref()
+                    .map(|parent| format!("{}/{name}", parent.path))
+                    .unwrap_or(name);
+                self.db
+                    .write(move |conn| {
+                        let folder_id = repo::folders::upsert_discovered(
+                            conn,
+                            account_id,
+                            &path,
+                            Some("/"),
+                            None,
+                            true,
+                            repo::folders::FolderPermissions::FULL,
+                        )?;
+                        repo::folders::set_parent(conn, folder_id, parent_local_id)?;
+                        repo::ews::set_folder(conn, account_id, &ews_id, folder_id)?;
+                        Ok(folder_id)
+                    })
+                    .await?
             }
             MailProtocol::Pop3 | MailProtocol::Local => {
                 self.db
@@ -6221,11 +6260,26 @@ impl Core {
                     })
                     .await?;
             }
-            // Renaming folders on an Exchange server is not implemented yet.
             MailProtocol::Ews => {
-                return Err(CoreError::Other(
-                    "renaming folders in Exchange accounts is not supported yet".into(),
-                ));
+                let config = self.folder_account_config(account_id).await?;
+                let client =
+                    crate::exchange::folders::connect(self.credentials.clone(), &config).await?;
+                let ews_id = self
+                    .db
+                    .read(move |conn| repo::ews::folder_id(conn, account_id, folder_id))
+                    .await?
+                    .ok_or_else(|| CoreError::NotFound(format!("Exchange folder {folder_id}")))?;
+                crate::exchange::folders::rename(&client, &ews_id, &name).await?;
+                let new_name = parent_prefix
+                    .map(|parent| format!("{parent}{delimiter}{name}"))
+                    .unwrap_or(name);
+                self.db
+                    .write(move |conn| {
+                        repo::folders::rename_tree(
+                            conn, account_id, &old_name, &new_name, &delimiter,
+                        )
+                    })
+                    .await?;
             }
             MailProtocol::Pop3 | MailProtocol::Local => {
                 let new_name = parent_prefix
@@ -6331,11 +6385,23 @@ impl Core {
                 sync::delete_folder_tree(&self.sync_ctx(), account_id, folder.path, delimiter)
                     .await?;
             }
-            // Deleting folders on an Exchange server is not implemented yet.
             MailProtocol::Ews => {
-                return Err(CoreError::Other(
-                    "deleting folders in Exchange accounts is not supported yet".into(),
-                ));
+                let config = self.folder_account_config(account_id).await?;
+                let client =
+                    crate::exchange::folders::connect(self.credentials.clone(), &config).await?;
+                for candidate in &tree {
+                    let candidate_id = candidate.id;
+                    let ews_id = self
+                        .db
+                        .read(move |conn| repo::ews::folder_id(conn, account_id, candidate_id))
+                        .await?;
+                    // A folder with no EWS id is already gone from the server.
+                    if let Some(ews_id) = ews_id {
+                        crate::exchange::folders::delete(&client, &ews_id).await?;
+                    }
+                }
+                sync::delete_folder_tree(&self.sync_ctx(), account_id, folder.path, delimiter)
+                    .await?;
             }
             // The folders and their mail exist only here.
             MailProtocol::Pop3 | MailProtocol::Local => {
@@ -8709,6 +8775,70 @@ impl Core {
         self.db
             .read(move |conn| repo::contact_entries::photo_bytes(conn, &hash))
             .await
+    }
+
+    /// The photo of the saved contact reached by `email`, for sender avatars.
+    pub async fn contact_photo_for_email(&self, email: String) -> Result<Option<Vec<u8>>> {
+        self.db
+            .read(move |conn| repo::contact_entries::photo_for_email(conn, &email))
+            .await
+    }
+
+    /// The photo to show for the sender `email` of `account_id`: the saved
+    /// contact's photo, else the mail server's user photo, which is kept for
+    /// [`SENDER_PHOTO_TTL_MS`].
+    pub async fn sender_photo(&self, account_id: i64, email: String) -> Result<Option<Vec<u8>>> {
+        if let Some(photo) = self.contact_photo_for_email(email.clone()).await? {
+            return Ok(Some(photo));
+        }
+        self.server_sender_photo(account_id, email).await
+    }
+
+    /// A photo the mail server has for `email`, from the cache while it is
+    /// fresh and otherwise fetched again. Servers without user photos, such
+    /// as IMAP, answer `None` without a request.
+    ///
+    /// An address names one person across accounts, so a cached photo is
+    /// reused whichever account reaches them. Errors are not cached: a
+    /// server that cannot answer is asked again later.
+    async fn server_sender_photo(&self, account_id: i64, email: String) -> Result<Option<Vec<u8>>> {
+        let now = chrono::Utc::now().timestamp_millis();
+        let address = email.trim().to_owned();
+        let cached = {
+            let address = address.clone();
+            self.db
+                .read(move |conn| repo::sender_photos::get(conn, &address))
+                .await?
+        };
+        if let Some(cached) = cached {
+            let ttl = if cached.bytes.is_some() {
+                SENDER_PHOTO_TTL_MS
+            } else {
+                MISSING_SENDER_PHOTO_TTL_MS
+            };
+            if now.saturating_sub(cached.fetched_at) < ttl {
+                return Ok(cached.bytes);
+            }
+        }
+        let config = match self.folder_account_config(account_id).await {
+            Ok(config) => config,
+            Err(_) => return Ok(None),
+        };
+        if config.mail_protocol != MailProtocol::Ews {
+            return Ok(None);
+        }
+        let client = crate::exchange::folders::connect(self.credentials.clone(), &config).await?;
+        let photo = crate::exchange::photos::user_photo(&client, &address).await?;
+        {
+            let stored = photo.clone();
+            let address = address.clone();
+            self.db
+                .write(move |conn| {
+                    repo::sender_photos::put(conn, &address, account_id, stored.as_deref(), now)
+                })
+                .await?;
+        }
+        Ok(photo)
     }
 
     pub async fn resolve_contact_conflict(
@@ -11107,9 +11237,7 @@ impl Core {
         let prompt = prompt.trim();
         if prompt.is_empty() {
             return Ok(AiAutomationPlan {
-                issues: vec![
-                    "Describe the emails to match and what Better Mail should do.".into(),
-                ],
+                issues: vec!["Describe the emails to match and what Better Mail should do.".into()],
                 ..AiAutomationPlan::default()
             });
         }

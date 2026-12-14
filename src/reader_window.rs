@@ -471,7 +471,7 @@ fn render(windows: &Windows, reader: &WindowReader) {
     let host = reader.reader(&app);
     refresh_row(windows, reader);
     let row = reader.row.borrow().clone();
-    let (shown, sent_here, allow_remote) = {
+    let (shown, sent_here, allow_remote, avatar_tone) = {
         let state = windows.state.borrow();
         let messages = reader.messages.borrow();
         let loaded = !messages.is_empty();
@@ -487,6 +487,7 @@ fn render(windows: &Windows, reader: &WindowReader) {
                     &messages,
                     index,
                     &state.favicon_icons,
+                    Some(&state.sender_avatars),
                     &[],
                 ),
                 |row| row.index,
@@ -510,16 +511,60 @@ fn render(windows: &Windows, reader: &WindowReader) {
         host.global::<LocalMailUi>()
             .set_selected(state.local_mail.map(|local| local.account_id) == Some(row.account_id));
         crate::mail_view_model::apply_label_rows(&host, &state.labels, Some(&row));
-        crate::mail_view_model::apply_selected_favicon(
+        let favicon = if loaded {
+            crate::mail_view_model::conversation_favicon(
+                &state.favicon_icons,
+                &messages,
+                &shown.domain,
+            )
+        } else {
+            state.favicon_icons.get(&shown.domain)
+        };
+        crate::mail_view_model::apply_selected_avatar(
             &host,
-            state.favicon_icons.get(&shown.domain),
+            state.sender_avatars.images_for(&shown.address),
+            favicon,
         );
         let allow_remote = state.remote_images_enabled || reader.remote_images.get();
-        (shown, sent_here, allow_remote)
+        let tones = if loaded {
+            crate::avatar_tone::conversation_tones(
+                messages.iter().map(|message| message.address.as_str()),
+            )
+        } else {
+            crate::avatar_tone::conversation_tones(std::iter::once(shown.address.as_str()))
+        };
+        let avatar_tone = crate::avatar_tone::resolved_tone(&tones, &shown.address);
+        (shown, sent_here, allow_remote, avatar_tone)
     };
     reader
         .window
         .set_trash_view(crate::mail_view_model::is_trash_scope(reader.scope));
+    // A window of its own may show a conversation the main window does not,
+    // so its senders load here too, under the same avatars setting.
+    if app.get_show_avatars() {
+        let pixel_sides = (
+            crate::favicon::physical_pixel_side(
+                crate::SENDER_AVATAR_SMALL_SIDE,
+                app.window().scale_factor(),
+            ),
+            crate::favicon::physical_pixel_side(
+                crate::SENDER_AVATAR_REGULAR_SIDE,
+                app.window().scale_factor(),
+            ),
+        );
+        let messages = reader.messages.borrow();
+        let mut state = windows.state.borrow_mut();
+        if let Some(core) = state.core.clone() {
+            state.sender_avatars.schedule(
+                &core,
+                &windows.runtime,
+                messages
+                    .iter()
+                    .map(|message| (message.address.clone(), message.account_id)),
+                pixel_sides,
+            );
+        }
+    }
     let reminder = host.reminder();
     reminder.set_open_remind_time(
         shown
@@ -530,7 +575,14 @@ fn render(windows: &Windows, reader: &WindowReader) {
     );
     reminder.set_open_due(shown.reply_reminder_due);
     reminder.set_can_remind(sent_here);
-    if let Err(error) = apply_email(&host, shown, &reader.renderer, false, allow_remote) {
+    if let Err(error) = apply_email(
+        &host,
+        shown,
+        avatar_tone,
+        &reader.renderer,
+        false,
+        allow_remote,
+    ) {
         app.set_render_status(UiMessage::detail("Could not show the message: {}", error));
     }
 }

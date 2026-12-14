@@ -113,6 +113,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/088_ews_sync_state.sql")),
     Migration::Plain(include_str!("migrations/089_ews_change_keys.sql")),
     Migration::Plain(include_str!("migrations/090_ews_hierarchy_resync.sql")),
+    Migration::Plain(include_str!("migrations/091_sender_photos.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 

@@ -5,6 +5,8 @@
 
 use super::{Config, DavServer, MailServer};
 use crate::models::ConnectionSecurity;
+
+// The one bounded XML tree reader of the crate; Autodiscover uses it too.
 use crate::xml_tree::{Element, tree};
 
 /// The email address a file is read for, which fills its placeholders.

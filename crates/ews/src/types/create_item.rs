@@ -47,6 +47,36 @@ mod test {
     use super::CreateItemResponse;
 
     #[test]
+    fn test_serialize_accept_item() {
+        use crate::test_utils::{assert_serialized_content, minify_xml};
+        use crate::{MessageDisposition, RealItem, ReferenceItemId};
+
+        let request = super::CreateItem {
+            message_disposition: Some(MessageDisposition::SendAndSaveCopy),
+            saved_item_folder_id: None,
+            items: vec![RealItem::AcceptItem {
+                reference_item_id: ReferenceItemId {
+                    id: "AAMk".to_string(),
+                    change_key: Some("CQAA".to_string()),
+                },
+            }],
+        };
+
+        let expected = minify_xml(
+            r#"
+            <CreateItem xmlns="http://schemas.microsoft.com/exchange/services/2006/messages" MessageDisposition="SendAndSaveCopy">
+              <Items>
+                <t:AcceptItem>
+                  <t:ReferenceItemId Id="AAMk" ChangeKey="CQAA"/>
+                </t:AcceptItem>
+              </Items>
+            </CreateItem>"#,
+        );
+
+        assert_serialized_content(&request, "CreateItem", &expected);
+    }
+
+    #[test]
     fn test_deserialize_create_item_response() {
         let content = r#"
             <CreateItemResponse
