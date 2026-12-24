@@ -7386,8 +7386,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 return;
             };
             // An account without an SMTP server only receives mail (#252).
-            // Exchange sends through EWS, which is not implemented yet, so its
-            // form has no SMTP server either.
+            // Exchange sends through EWS itself, so its form has no SMTP
+            // server either.
             let sends_mail = match mail_protocol {
                 MailProtocol::Jmap => true,
                 MailProtocol::Ews => false,
